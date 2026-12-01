@@ -1,6 +1,6 @@
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
-name = "Amolih Customer Portal"
+name = "Customer Account Portal"
 application_url = "https://shopify.dev/apps/default-app-home"
 embedded = true
 client_id = "17ede14fa374679b3206552fa66c1200"
