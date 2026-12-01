@@ -1,5 +1,5 @@
 {% comment %}
-  Amolih Customer Account Portal Embed
+  Customer Account Portal Embed
   Completely overrides default customer account layout on /account pages
   or redirects to the App Proxy dashboard (/apps/customerdashboard)
 {% endcomment %}
@@ -18,17 +18,11 @@
 
 {% assign market_prefix = routes.root_url %}
 {% if market_prefix == '/' or market_prefix == blank %}
-  {% assign detected_country = localization.country.iso_code %}
-  {% if detected_country == blank and customer.default_address.country_code != blank %}
-    {% assign detected_country = customer.default_address.country_code %}
+  {% if request.locale.root_url != blank and request.locale.root_url != '/' %}
+    {% assign market_prefix = request.locale.root_url %}
+  {% else %}
+    {% assign market_prefix = '' %}
   {% endif %}
-  {% case detected_country %}
-    {% when 'IN' %}{% assign market_prefix = '/en-in' %}
-    {% when 'GB' %}{% assign market_prefix = '/en-gb' %}
-    {% when 'CA' %}{% assign market_prefix = '/en-ca' %}
-    {% when 'AU' %}{% assign market_prefix = '/en-au' %}
-    {% else %}{% assign market_prefix = '' %}
-  {% endcase %}
 {% endif %}
 {% if market_prefix == '/' %}
   {% assign market_prefix = '' %}
@@ -36,70 +30,138 @@
 
 {% assign proxy_path = block.settings.app_proxy_path | default: '/apps/customerdashboard' %}
 {% assign localized_proxy_path = market_prefix | append: proxy_path %}
+{% assign account_login_path = routes.account_login_url | default: '/account/login' %}
+{% assign portal_mode = block.settings.portal_mode | default: 'redirect_to_proxy' %}
 
-{% if is_account_page %}
-  <script>
-    (function() {
-      // 1. Check if portal is disabled or user requested default account
+<script>
+  (function() {
+    var mode = {{ portal_mode | json }};
+    var targetPath = {{ localized_proxy_path | json }} || "/apps/customerdashboard";
+    var loginPath = {{ account_login_path | json }} || "/account/login";
+    var isLoggedIn = {% if customer %}true{% else %}false{% endif %};
+    var isLiquidAccountPage = {% if is_account_page %}true{% else %}false{% endif %};
+
+    var pathname = (window.location.pathname || "").toLowerCase();
+    var isAuthPath =
+      pathname.indexOf("/login") !== -1 ||
+      pathname.indexOf("/register") !== -1 ||
+      pathname.indexOf("/recover") !== -1 ||
+      pathname.indexOf("/reset") !== -1 ||
+      pathname.indexOf("/logout") !== -1;
+
+    var isAccountPath =
+      !isAuthPath &&
+      (isLiquidAccountPage ||
+        /\/account(\/|$)/i.test(pathname) ||
+        /\/customers(\/|$)/i.test(pathname));
+
+    // Capture active theme colors for App Proxy dashboard styling
+    function captureThemeTokens() {
+      {% if block.settings.inherit_theme_colors != false %}
+        try {
+          var cs = window.getComputedStyle(document.documentElement);
+          var primary = (cs.getPropertyValue('--color-button') || cs.getPropertyValue('--color-primary') || cs.getPropertyValue('--color-base-accent-1') || "").trim();
+          var bg = (cs.getPropertyValue('--color-background') || cs.getPropertyValue('--color-base-background-1') || "").trim();
+          var text = (cs.getPropertyValue('--color-foreground') || cs.getPropertyValue('--color-base-text') || "").trim();
+
+          if (primary === "#fff" || primary === "#ffffff" || primary === "white" || primary.indexOf("255, 255, 255") !== -1 || primary.indexOf("255,255,255") !== -1) {
+            primary = "";
+          }
+          if (primary || bg || text) {
+            sessionStorage.setItem("portal_theme_tokens", JSON.stringify({
+              primary: primary,
+              background: bg,
+              text: text
+            }));
+          }
+        } catch(err) {}
+      {% endif %}
+    }
+
+    if (isAccountPath && mode !== "embed_account") {
       var searchStr = window.location.search || "";
       var urlParams = new URLSearchParams(searchStr);
+
+      // Only stay on Shopify's default account page when explicitly redirected with portal_disabled=1 or default_account=1
       if (urlParams.get("portal_disabled") === "1" || urlParams.get("default_account") === "1") {
-        try { sessionStorage.setItem("amolih_portal_disabled", "true"); } catch(e) {}
         return;
       }
 
-      var isDisabled = false;
-      try {
-        if (sessionStorage.getItem("amolih_portal_disabled") === "true") {
-          isDisabled = true;
+      try { sessionStorage.removeItem("portal_disabled"); } catch(e) {}
+      captureThemeTokens();
+
+      if (isLoggedIn) {
+        // Hide default account page immediately to prevent flicker while redirecting
+        try { document.documentElement.style.visibility = "hidden"; } catch(e) {}
+
+        var nextParams = new URLSearchParams(searchStr);
+        nextParams.delete("analytics_trace_id");
+        if (pathname.indexOf("/addresses") !== -1 && !nextParams.has("tab")) {
+          nextParams.set("tab", "addresses");
+        } else if (pathname.indexOf("/orders") !== -1 && !nextParams.has("tab")) {
+          nextParams.set("tab", "orders");
         }
-      } catch(e) {}
-
-      if (isDisabled) return;
-
-      var targetPath = {{ localized_proxy_path | json }};
-      if (!targetPath) targetPath = "/apps/customerdashboard";
-
-      {% if customer %}
-        // Customer is logged in -> route instantly to customer portal app dashboard
-        var currentQuery = searchStr;
-        var currentHash = window.location.hash || "";
-
-        // Preserve sub-routes like /account/addresses
-        var p = window.location.pathname.toLowerCase();
-        if (p.indexOf("/addresses") !== -1 && currentQuery.indexOf("tab=") === -1) {
-          currentQuery += (currentQuery ? "&tab=addresses" : "?tab=addresses");
-        } else if (p.indexOf("/orders") !== -1 && currentQuery.indexOf("tab=") === -1) {
-          currentQuery += (currentQuery ? "&tab=orders" : "?tab=orders");
-        }
-
-        window.location.replace(targetPath + currentQuery + currentHash);
-      {% else %}
-        // Customer not logged in -> redirect to login, returning to customer portal upon login
-        var loginUrl = {{ market_prefix | json }} + "/account/login?return_to=" + encodeURIComponent(targetPath);
+        var qs = nextParams.toString();
+        var nextUrl = targetPath + (qs ? "?" + qs : "") + (window.location.hash || "");
+        window.location.replace(nextUrl);
+        return;
+      } else {
+        var loginUrl = loginPath + "?return_to=" + encodeURIComponent(targetPath);
         window.location.replace(loginUrl);
-      {% endif %}
-    })();
-  </script>
-  {% if customer %}
-    <style id="amolih-portal-anti-flicker">
-      /* Instantly hide default Shopify theme account elements */
-      body { visibility: hidden !important; }
-      .customer,
-      .shopify-section-main-account,
-      .shopify-section-main-addresses,
-      .shopify-section-main-order,
-      .account-page,
-      [data-template*="customers"],
-      main > .customer,
-      #MainContent > .customer {
-        display: none !important;
+        return;
       }
-    </style>
-  {% endif %}
+    }
+
+    // On non-account pages, route logged-in clicks on header /account links straight to the dashboard
+    if (isLoggedIn && mode !== "embed_account") {
+      document.addEventListener("click", function(e) {
+        var link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+        if (!link || link.target === "_blank") return;
+        try {
+          var url = new URL(link.getAttribute("href"), window.location.origin);
+          if (url.origin !== window.location.origin) return;
+          var p = url.pathname.toLowerCase();
+          if (
+            p.indexOf("/login") !== -1 ||
+            p.indexOf("/logout") !== -1 ||
+            p.indexOf("/register") !== -1 ||
+            p.indexOf("/recover") !== -1 ||
+            p.indexOf("/reset") !== -1
+          ) {
+            return;
+          }
+          if (/\/account\/?$/.test(p) || /\/account\/addresses\/?$/.test(p)) {
+            if (url.searchParams.get("portal_disabled") === "1" || url.searchParams.get("default_account") === "1") {
+              return;
+            }
+            e.preventDefault();
+            captureThemeTokens();
+            var dest = targetPath + (/\/addresses\/?$/.test(p) ? "?tab=addresses" : "");
+            window.location.href = dest;
+          }
+        } catch(err) {}
+      }, true);
+    }
+  })();
+</script>
+
+{% if is_account_page and customer and portal_mode == 'embed_account' and block.settings.override_default_account %}
+  <style id="portal-anti-flicker">
+    /* Hide default Shopify theme account elements when embedding directly on /account */
+    .customer,
+    .shopify-section-main-account,
+    .shopify-section-main-addresses,
+    .shopify-section-main-order,
+    .account-page,
+    [data-template*="customers"],
+    main > .customer,
+    #MainContent > .customer {
+      display: none !important;
+    }
+  </style>
 {% endif %}
 
-<div id="amolih-customer-portal-root"
+<div id="customer-portal-root"
      data-shop="{{ shop.permanent_domain }}"
      data-page="{{ template.name | default: 'account' }}"
      data-logged-in="{% if customer %}true{% else %}false{% endif %}"
@@ -279,7 +341,7 @@
 
     {% assign final_spent = disp_sym | append: disp_amt %}
 
-    <script id="amolih-customer-data" type="application/json">
+    <script id="customer-portal-data" type="application/json">
       {
         "id": {{ customer.id | json }},
         "firstName": {{ customer.first_name | json }},
@@ -539,6 +601,13 @@
       "label": "Override Account View",
       "default": true,
       "info": "Hides theme account elements when embed mode is active."
+    },
+    {
+      "type": "checkbox",
+      "id": "inherit_theme_colors",
+      "label": "Inherit Store Theme Colors",
+      "default": true,
+      "info": "Automatically adapts portal buttons, background, and accents to your active Shopify theme."
     },
     {
       "type": "text",
