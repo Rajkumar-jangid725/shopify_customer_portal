@@ -35,33 +35,45 @@ model Session {
 // ====================================================
 
 model PortalConfig {
-  id              String        @id @default(uuid())
-  shop            String        @unique
-  portalTitle     String        @default("Amolih Customer Portal")
-  primaryColor    String        @default("#355E59") // Deep forest / sage
-  sidebarBgColor  String        @default("#FBF8F5") // Warm cream
-  textColor       String        @default("#1A1A1A")
-  fontFamily      String        @default("inherit") // Storefront Theme Typography
-  baseFontSize    String?       @default("14px")
-  customCss       String?       @default("")
-  overrideAccount Boolean?      @default(true)
-  supportUrl      String        @default("https://wa.me/918233905718?text=Hi+AMOLIH%21+I+have+a+question.")
-  circleTierTitle String        @default("Amolih Circle's Progress Bar")
-  circlePageUrl   String?       @default("amolih-circle-progress-bar")
-  welcomeMessage  String        @default("Welcome back")
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
+  id                    String        @id @default(uuid())
+  shop                  String        @unique
+  portalTitle           String        @default("Customer Account Portal")
+  primaryColor          String        @default("#008060") // Dynamic brand primary
+  secondaryColor        String        @default("#F1F5F9") // Secondary button & highlight
+  sidebarBgColor        String        @default("#FBF8F5") // Warm cream / sidebar bg
+  cardBgColor           String        @default("#FFFFFF") // Card surface background
+  borderColor           String        @default("#E2E8F0") // Card & divider borders
+  textColor             String        @default("#1A1A1A") // Body text
+  headingColor          String        @default("#0F172A") // Section & metric headings
+  fontFamily            String        @default("inherit") // Storefront Theme Typography
+  borderRadius          String        @default("8px")     // Modern border radius token
+  inheritThemeColors    Boolean       @default(true)      // Auto-inherit active store theme colors
+  currencyDisplayMode   String        @default("AUTO")    // "AUTO", "SINGLE", "MULTI"
+  addressFormStyle      String        @default("INTERNATIONAL") // "INTERNATIONAL", "DOMESTIC"
+  customAddressTitle    String?       @default("Saved Shipping Addresses")
+  customAddressSubtitle String?       @default("Manage your verified shipping destinations and primary delivery address.")
+  baseFontSize          String?       @default("14px")
+  customCss             String?       @default("")
+  overrideAccount       Boolean?      @default(true)
+  supportUrl            String        @default("")
+  circleTierTitle       String        @default("VIP Tier Progress")
+  circlePageUrl         String?       @default("vip-rewards")
+  welcomeMessage        String        @default("Welcome back")
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
 
-  menuItems       MenuItem[]
+  menuItems             MenuItem[]
 }
 
 model MenuItem {
   id            String        @id @default(uuid())
   configId      String
   config        PortalConfig  @relation(fields: [configId], references: [id], onDelete: Cascade)
+  pageId        String?
+  page          CustomPage?   @relation(fields: [pageId], references: [id], onDelete: SetNull)
   label         String
   icon          String        @default("👤")
-  destination   String        // e.g. "details", "orders", "circle", "addresses", "https://wa.me/..."
+  destination   String        // e.g. "details", "orders", "vip-rewards", "addresses", custom page slug, or URL
   linkType      String        @default("INTERNAL_PAGE") // INTERNAL_PAGE, SHOPIFY_STORE, EXTERNAL_URL, SUPPORT_ACTION
   badgeText     String?
   badgeTone     String?       // "info", "success", "attention", "warning"
@@ -74,4 +86,30 @@ model MenuItem {
   updatedAt     DateTime      @updatedAt
 
   @@index([configId, position])
+  @@index([pageId])
+}
+
+// ====================================================
+// Custom Pages CMS Engine
+// ====================================================
+
+model CustomPage {
+  id              String        @id @default(uuid())
+  shop            String        // Strict multi-tenant scoping
+  title           String        // User-facing page title
+  slug            String        // URL query parameter (?tab=vip-rewards)
+  content         String        @default("") // Rich text / HTML content
+  pageType        String        @default("RICH_TEXT") // RICH_TEXT, EMBEDDED_FORM, EXTERNAL_IFRAME, DYNAMIC_WIDGET
+  isEnabled       Boolean       @default(true)
+  visibility      String        @default("ALL") // "ALL", "LOGGED_IN", "VIP_ONLY"
+  metaTitle       String?
+  metaDescription String?
+  position        Int           @default(0)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  menuItems       MenuItem[]
+
+  @@unique([shop, slug])
+  @@index([shop, position])
 }
