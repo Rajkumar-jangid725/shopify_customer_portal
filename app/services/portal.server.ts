@@ -13,14 +13,25 @@ export interface MenuItemData {
   openInNewTab: boolean;
   visibility: string;
   mobileVisible: boolean;
+  pageId?: string | null;
 }
 
 export interface PortalConfigData {
   portalTitle: string;
   primaryColor: string;
+  secondaryColor?: string;
   sidebarBgColor: string;
+  cardBgColor?: string;
+  borderColor?: string;
   textColor: string;
+  headingColor?: string;
   fontFamily: string;
+  borderRadius?: string;
+  inheritThemeColors?: boolean;
+  currencyDisplayMode?: string;
+  addressFormStyle?: string;
+  customAddressTitle?: string | null;
+  customAddressSubtitle?: string | null;
   supportUrl: string;
   circleTierTitle: string;
   circlePageUrl?: string | null;
@@ -57,11 +68,11 @@ export const DEFAULT_MENU_ITEMS: Omit<MenuItemData, "id">[] = [
     mobileVisible: true,
   },
   {
-    label: "Amolih Circle's Progress Bar",
+    label: "VIP Rewards",
     icon: "🏅",
-    destination: "amolih-circle-progress-bar",
+    destination: "vip-rewards",
     linkType: "INTERNAL_PAGE",
-    badgeText: "Tier 2",
+    badgeText: "Perks",
     badgeTone: "attention",
     position: 2,
     isEnabled: true,
@@ -70,7 +81,7 @@ export const DEFAULT_MENU_ITEMS: Omit<MenuItemData, "id">[] = [
     mobileVisible: true,
   },
   {
-    label: "Addresses",
+    label: "Saved Addresses",
     icon: "📍",
     destination: "addresses",
     linkType: "INTERNAL_PAGE",
@@ -83,15 +94,15 @@ export const DEFAULT_MENU_ITEMS: Omit<MenuItemData, "id">[] = [
     mobileVisible: true,
   },
   {
-    label: "Chat with us",
+    label: "Customer Support",
     icon: "💬",
-    destination: "https://wa.me/918233905718?text=Hi+AMOLIH%21+I+have+a+question.",
-    linkType: "SUPPORT_ACTION",
-    badgeText: "Online",
+    destination: "/pages/contact",
+    linkType: "SHOPIFY_STORE",
+    badgeText: "Help",
     badgeTone: "success",
     position: 4,
     isEnabled: true,
-    openInNewTab: true,
+    openInNewTab: false,
     visibility: "ALL",
     mobileVisible: true,
   },
@@ -109,18 +120,28 @@ export async function getPortalConfig(shop: string) {
     });
 
     if (!config) {
-      // Seed initial default config for this store
+      // Seed initial default config for this store (clean multi-tenant neutral defaults)
       config = await prisma.portalConfig.create({
         data: {
           shop,
-          portalTitle: "Amolih Customer Portal",
-          primaryColor: "#355E59",
-          sidebarBgColor: "#FBF8F5",
+          portalTitle: "Customer Account Portal",
+          primaryColor: "#008060",
+          secondaryColor: "#F1F5F9",
+          sidebarBgColor: "#F8FAFC",
+          cardBgColor: "#FFFFFF",
+          borderColor: "#E2E8F0",
           textColor: "#1A1A1A",
-          fontFamily: "amolih", // Default to Amolih Luxury Signature (Bellefair, Cormorant Garamond, Inter, Open Sans)
-          supportUrl: "https://wa.me/918233905718?text=Hi+AMOLIH%21+I+have+a+question.",
-          circleTierTitle: "Amolih Circle's Progress Bar",
-          circlePageUrl: "amolih-circle-progress-bar",
+          headingColor: "#0F172A",
+          fontFamily: "Bellefair, 'Cormorant Garamond', serif",
+          borderRadius: "8px",
+          inheritThemeColors: true,
+          currencyDisplayMode: "AUTO",
+          addressFormStyle: "INTERNATIONAL",
+          customAddressTitle: "Saved Shipping Addresses",
+          customAddressSubtitle: "Manage your verified shipping destinations and primary delivery address.",
+          supportUrl: "",
+          circleTierTitle: "VIP Tier Progress",
+          circlePageUrl: "vip-rewards",
           welcomeMessage: "Welcome back",
           menuItems: {
             create: DEFAULT_MENU_ITEMS,
@@ -141,14 +162,24 @@ export async function getPortalConfig(shop: string) {
     return {
       id: "fallback-id",
       shop,
-      portalTitle: "Amolih Customer Portal",
-      primaryColor: "#355E59",
-      sidebarBgColor: "#FBF8F5",
+      portalTitle: "Customer Account Portal",
+      primaryColor: "#008060",
+      secondaryColor: "#F1F5F9",
+      sidebarBgColor: "#F8FAFC",
+      cardBgColor: "#FFFFFF",
+      borderColor: "#E2E8F0",
       textColor: "#1A1A1A",
-      fontFamily: "amolih",
-      supportUrl: "https://wa.me/918233905718?text=Hi+AMOLIH%21+I+have+a+question.",
-      circleTierTitle: "Amolih Circle's Progress Bar",
-      circlePageUrl: "amolih-circle-progress-bar",
+      headingColor: "#0F172A",
+      fontFamily: "Bellefair, 'Cormorant Garamond', serif",
+      borderRadius: "8px",
+      inheritThemeColors: true,
+      currencyDisplayMode: "AUTO",
+      addressFormStyle: "INTERNATIONAL",
+      customAddressTitle: "Saved Shipping Addresses",
+      customAddressSubtitle: "Manage your verified shipping destinations and primary delivery address.",
+      supportUrl: "",
+      circleTierTitle: "VIP Tier Progress",
+      circlePageUrl: "vip-rewards",
       welcomeMessage: "Welcome back",
       customCss: "",
       menuItems: DEFAULT_MENU_ITEMS.map((item, idx) => ({ ...item, id: `item-${idx}` })),
@@ -161,9 +192,19 @@ export async function savePortalConfig(
   branding: {
     portalTitle?: string;
     primaryColor?: string;
+    secondaryColor?: string;
     sidebarBgColor?: string;
+    cardBgColor?: string;
+    borderColor?: string;
     textColor?: string;
+    headingColor?: string;
     fontFamily?: string;
+    borderRadius?: string;
+    inheritThemeColors?: boolean;
+    currencyDisplayMode?: string;
+    addressFormStyle?: string;
+    customAddressTitle?: string;
+    customAddressSubtitle?: string;
     supportUrl?: string;
     circleTierTitle?: string;
     circlePageUrl?: string;
@@ -174,8 +215,6 @@ export async function savePortalConfig(
   menuItems: MenuItemData[]
 ) {
   try {
-    const existing = await prisma.portalConfig.findUnique({ where: { shop } });
-
     const updatedConfig = await prisma.portalConfig.upsert({
       where: { shop },
       update: {
@@ -183,14 +222,24 @@ export async function savePortalConfig(
       },
       create: {
         shop,
-        portalTitle: branding.portalTitle || "Amolih Customer Portal",
-        primaryColor: branding.primaryColor || "#355E59",
-        sidebarBgColor: branding.sidebarBgColor || "#FBF8F5",
+        portalTitle: branding.portalTitle || "Customer Account Portal",
+        primaryColor: branding.primaryColor || "#008060",
+        secondaryColor: branding.secondaryColor || "#F1F5F9",
+        sidebarBgColor: branding.sidebarBgColor || "#F8FAFC",
+        cardBgColor: branding.cardBgColor || "#FFFFFF",
+        borderColor: branding.borderColor || "#E2E8F0",
         textColor: branding.textColor || "#1A1A1A",
+        headingColor: branding.headingColor || "#0F172A",
         fontFamily: branding.fontFamily || "inherit",
-        supportUrl: branding.supportUrl || "https://wa.me/918233905718",
-        circleTierTitle: branding.circleTierTitle || "Amolih Circle's Progress Bar",
-        circlePageUrl: branding.circlePageUrl || "amolih-circle-progress-bar",
+        borderRadius: branding.borderRadius || "8px",
+        inheritThemeColors: branding.inheritThemeColors ?? true,
+        currencyDisplayMode: branding.currencyDisplayMode || "AUTO",
+        addressFormStyle: branding.addressFormStyle || "INTERNATIONAL",
+        customAddressTitle: branding.customAddressTitle || "Saved Shipping Addresses",
+        customAddressSubtitle: branding.customAddressSubtitle || "Manage your verified shipping destinations and primary delivery address.",
+        supportUrl: branding.supportUrl || "",
+        circleTierTitle: branding.circleTierTitle || "VIP Tier Progress",
+        circlePageUrl: branding.circlePageUrl || "vip-rewards",
         welcomeMessage: branding.welcomeMessage || "Welcome back",
         customCss: branding.customCss || "",
         baseFontSize: branding.baseFontSize || "",
@@ -206,6 +255,7 @@ export async function savePortalConfig(
       await prisma.menuItem.createMany({
         data: menuItems.map((item, index) => ({
           configId: updatedConfig.id,
+          pageId: item.pageId || null,
           label: item.label,
           icon: item.icon || "🔗",
           destination: item.destination,
@@ -234,4 +284,3 @@ export async function savePortalConfig(
     throw error;
   }
 }
-

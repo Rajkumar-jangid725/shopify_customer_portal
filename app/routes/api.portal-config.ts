@@ -4,7 +4,19 @@ import { getPortalConfig } from "../services/portal.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const url = new URL(request.url);
-  const shop = url.searchParams.get("shop") || "amolih-global.myshopify.com";
+  const shop = url.searchParams.get("shop");
+
+  if (!shop) {
+    return json(
+      { success: false, error: "Missing required 'shop' parameter" },
+      {
+        status: 400,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+        },
+      }
+    );
+  }
 
   const config = await getPortalConfig(shop);
 
@@ -22,4 +34,3 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     }
   );
 };
-

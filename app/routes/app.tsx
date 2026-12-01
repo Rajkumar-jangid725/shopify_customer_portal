@@ -24,6 +24,8 @@ export default function App() {
         <Link to="/app" rel="home">
           Portal Dashboard & Menus
         </Link>
+        <Link to="/app/pages">Custom Pages CMS</Link>
+        <Link to="/app/billing">Plans & Billing</Link>
         <Link to="/app/additional">Documentation & Setup</Link>
       </NavMenu>
       <Outlet />
@@ -37,5 +39,10 @@ export function ErrorBoundary() {
 }
 
 export const headers: HeadersFunction = (headersArgs) => {
-  return boundary.headers(headersArgs);
+  const boundaryHeaders = boundary.headers(headersArgs);
+  return {
+    ...boundaryHeaders,
+    "Content-Security-Policy":
+      "frame-ancestors https://*.myshopify.com https://admin.shopify.com https://*.spin.dev;",
+  };
 };

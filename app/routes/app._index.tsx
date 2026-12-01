@@ -48,18 +48,22 @@ export const DEFAULT_APP_SETTINGS = {
     showWishlist: true,
   },
   colorTypography: {
-    fullContainerBg: "#FAF7F2",
+    fullContainerBg: "#F8FAFC",
     halfContainerBg: "#FFFFFF",
     foreground: "#FFFFFF",
     foregroundText: "#000000",
-    primaryBtnBg: "#000000",
+    primaryBtnBg: "#008060",
     primaryBtnText: "#FFFFFF",
-    primaryBtnHover: "#FFFFFF",
+    primaryBtnHover: "#006E52",
+    secondaryBtnBg: "#F1F5F9",
+    secondaryBtnText: "#1A1A1A",
     textColor: "#4C4D4D",
-    headingColor: "#000000",
-    labelColor: "#000000",
+    headingColor: "#0F172A",
+    labelColor: "#1A1A1A",
     inputBgColor: "#F5F5F5",
-    borderColor: "#E5E5E5",
+    borderColor: "#E2E8F0",
+    borderRadius: "8px",
+    inheritThemeColors: true,
     textSize: 16,
     headingSize: 40,
   },
@@ -104,14 +108,61 @@ const COUNTRIES_LIST = [
 ];
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
 
   const config = await getPortalConfig(shop);
 
+  let shopDetails = {
+    name: shop.replace(".myshopify.com", ""),
+    currencyCode: "USD",
+    currencySymbol: "$",
+    city: "New York",
+    country: "United States",
+  };
+
+  try {
+    const shopRes = await admin.graphql(`
+      query getShopDetails {
+        shop {
+          name
+          currencyCode
+          billingAddress {
+            city
+            province
+            country
+          }
+        }
+      }
+    `);
+    const shopJson = await shopRes.json();
+    if (shopJson?.data?.shop) {
+      const s = shopJson.data.shop;
+      const cCode = s.currencyCode || "USD";
+      let sym = "$";
+      if (cCode === "INR") sym = "₹";
+      else if (cCode === "GBP") sym = "£";
+      else if (cCode === "EUR") sym = "€";
+      else if (cCode === "CAD") sym = "CA$";
+      else if (cCode === "AUD") sym = "AU$";
+      else if (cCode === "JPY") sym = "¥";
+      else if (cCode === "AED") sym = "AED ";
+
+      shopDetails = {
+        name: s.name || shopDetails.name,
+        currencyCode: cCode,
+        currencySymbol: sym,
+        city: s.billingAddress?.city || "New York",
+        country: s.billingAddress?.country || "United States",
+      };
+    }
+  } catch (e) {}
+
   return json({
     shop,
+    apiKey: process.env.SHOPIFY_API_KEY || "",
     config,
+    shopDetails,
   });
 };
 
@@ -123,11 +174,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const intent = formData.get("intent") as string;
 
   if (intent === "save_all") {
-    const portalTitle = (formData.get("portalTitle") as string) || "Amolih Customer Portal";
+    const portalTitle = (formData.get("portalTitle") as string) || "Customer Account Portal";
     const fontFamily = (formData.get("fontFamily") as string) || "inherit";
-    const supportUrl = (formData.get("supportUrl") as string) || "https://wa.me/918233905718";
-    const circleTierTitle = (formData.get("circleTierTitle") as string) || "Amolih Circle's Progress Bar";
-    const circlePageUrl = (formData.get("circlePageUrl") as string) || "amolih-circle-progress-bar";
+    const supportUrl = (formData.get("supportUrl") as string) || "/pages/contact";
+    const circleTierTitle = (formData.get("circleTierTitle") as string) || "VIP Tier Progress";
+    const circlePageUrl = (formData.get("circlePageUrl") as string) || "vip-rewards";
     const welcomeMessage = (formData.get("welcomeMessage") as string) || "Welcome back";
     const customCss = (formData.get("customCss") as string) || "";
     const settingsJson = (formData.get("settingsJson") as string) || "{}";
@@ -138,16 +189,34 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     } catch (e) {}
 
     const primaryColor =
-      parsedSettings?.navigationStyle?.activeItemBg ||
       parsedSettings?.colorTypography?.primaryBtnBg ||
-      "#426E6D";
+      parsedSettings?.navigationStyle?.activeItemBg ||
+      "#008060";
+    const secondaryColor =
+      parsedSettings?.colorTypography?.secondaryBtnBg ||
+      "#F1F5F9";
     const sidebarBgColor =
       parsedSettings?.navigationStyle?.itemsBg ||
       parsedSettings?.colorTypography?.halfContainerBg ||
-      "#FDF8F3";
+      "#F8FAFC";
+    const cardBgColor =
+      parsedSettings?.colorTypography?.halfContainerBg ||
+      parsedSettings?.colorTypography?.foreground ||
+      "#FFFFFF";
+    const borderColor =
+      parsedSettings?.colorTypography?.borderColor ||
+      "#E2E8F0";
     const textColor =
-      parsedSettings?.colorTypography?.headingColor ||
+      parsedSettings?.colorTypography?.textColor ||
       "#1A1A1A";
+    const headingColor =
+      parsedSettings?.colorTypography?.headingColor ||
+      "#0F172A";
+    const borderRadius =
+      parsedSettings?.colorTypography?.borderRadius ||
+      "8px";
+    const inheritThemeColors =
+      parsedSettings?.colorTypography?.inheritThemeColors !== false;
 
     const menuItemsJson = formData.get("menuItems") as string;
     let menuItems: MenuItemData[] = [];
@@ -162,9 +231,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       {
         portalTitle,
         primaryColor,
+        secondaryColor,
         sidebarBgColor,
+        cardBgColor,
+        borderColor,
         textColor,
+        headingColor,
         fontFamily,
+        borderRadius,
+        inheritThemeColors,
         supportUrl,
         circleTierTitle,
         circlePageUrl,
@@ -199,7 +274,7 @@ const ICON_OPTIONS = [
 ];
 
 const LINK_TYPE_OPTIONS = [
-  { label: "Internal Account Page (details, orders, amolih-circle-progress-bar, addresses)", value: "INTERNAL_PAGE" },
+  { label: "Internal Account Page (details, orders, vip-rewards, addresses)", value: "INTERNAL_PAGE" },
   { label: "Shopify Storefront Link (/collections, /pages, etc.)", value: "SHOPIFY_STORE" },
   { label: "External Web Destination (https://...)", value: "EXTERNAL_URL" },
   { label: "Support / Concierge Action (WhatsApp, Email)", value: "SUPPORT_ACTION" },
@@ -402,7 +477,7 @@ function RangeSlider({
 }
 
 export default function Index() {
-  const { shop, config } = useLoaderData<typeof loader>();
+  const { shop, apiKey, config, shopDetails } = useLoaderData<typeof loader>();
   const fetcher = useFetcher();
   const shopify = useAppBridge();
 
@@ -517,14 +592,19 @@ export default function Index() {
     fetcher.submit(
       {
         intent: "save_all",
-        portalTitle: config.portalTitle || "Amolih Customer Portal",
-        primaryColor: settings.navigationStyle.activeItemBg || "#426E6D",
-        sidebarBgColor: settings.navigationStyle.itemsBg || "#FDF8F3",
-        textColor: settings.colorTypography.headingColor || "#1A1A1A",
+        portalTitle: config.portalTitle || "Customer Account Portal",
+        primaryColor: settings.colorTypography.primaryBtnBg || settings.navigationStyle.activeItemBg || "#008060",
+        secondaryColor: settings.colorTypography.secondaryBtnBg || "#F1F5F9",
+        sidebarBgColor: settings.navigationStyle.itemsBg || "#F8FAFC",
+        cardBgColor: settings.colorTypography.halfContainerBg || "#FFFFFF",
+        borderColor: settings.colorTypography.borderColor || "#E2E8F0",
+        textColor: settings.colorTypography.textColor || "#1A1A1A",
+        headingColor: settings.colorTypography.headingColor || "#0F172A",
+        borderRadius: settings.colorTypography.borderRadius || "8px",
         fontFamily,
-        supportUrl: config.supportUrl || "https://wa.me/918233905718",
-        circleTierTitle: config.circleTierTitle || "Amolih Circle's Progress Bar",
-        circlePageUrl: (config as any).circlePageUrl || "amolih-circle-progress-bar",
+        supportUrl: config.supportUrl || "",
+        circleTierTitle: config.circleTierTitle || "VIP Tier Progress",
+        circlePageUrl: (config as any).circlePageUrl || "vip-rewards",
         welcomeMessage: config.welcomeMessage || "Welcome back",
         customCss,
         settingsJson: JSON.stringify(settings),
@@ -848,7 +928,7 @@ export default function Index() {
                               <Button
                                 size="slim"
                                 variant="secondary"
-                                url={`https://admin.shopify.com/store/${shop.replace(".myshopify.com", "")}/themes/current/editor?context=apps&activateAppId=60fb9c6b-313f-25da-a0d5-3d74c0b2f6b1b4d58da5/portal_embed`}
+                                url={`https://admin.shopify.com/store/${shop.replace(".myshopify.com", "")}/themes/current/editor?context=apps${apiKey ? `&activateAppId=${apiKey}/portal_embed` : ""}`}
                                 target="_blank"
                               >
                                 Activate in Theme Editor ↗
@@ -1085,13 +1165,18 @@ export default function Index() {
                       <Card>
                         <BlockStack gap="200">
                           <Text as="h2" variant="headingMd">
-                            Border
+                            Secondary Button & Accent
                           </Text>
                           <Divider />
                           <ColorPickerField
-                            label="Border color"
-                            value={settings.colorTypography.borderColor}
-                            onChange={(v) => updateColorTypography("borderColor", v)}
+                            label="Secondary button background"
+                            value={settings.colorTypography.secondaryBtnBg || "#F1F5F9"}
+                            onChange={(v) => updateColorTypography("secondaryBtnBg", v)}
+                          />
+                          <ColorPickerField
+                            label="Secondary button text"
+                            value={settings.colorTypography.secondaryBtnText || "#1A1A1A"}
+                            onChange={(v) => updateColorTypography("secondaryBtnText", v)}
                           />
                         </BlockStack>
                       </Card>
@@ -1099,39 +1184,50 @@ export default function Index() {
                       <Card>
                         <BlockStack gap="200">
                           <Text as="h2" variant="headingMd">
-                            Font Family & Sizing
+                            Border & Corner Radius
+                          </Text>
+                          <Divider />
+                          <ColorPickerField
+                            label="Border color"
+                            value={settings.colorTypography.borderColor}
+                            onChange={(v) => updateColorTypography("borderColor", v)}
+                          />
+                          <Select
+                            label="Corner Rounding Style"
+                            options={[
+                              { label: "Sharp Corners (0px)", value: "0px" },
+                              { label: "Subtle (4px)", value: "4px" },
+                              { label: "Modern Rounded (8px - Recommended)", value: "8px" },
+                              { label: "Curved Soft (12px)", value: "12px" },
+                              { label: "Pill / Highly Rounded (16px)", value: "16px" },
+                            ]}
+                            value={settings.colorTypography.borderRadius || "8px"}
+                            onChange={(v) => updateColorTypography("borderRadius", v)}
+                          />
+                        </BlockStack>
+                      </Card>
+
+                      <Card>
+                        <BlockStack gap="300">
+                          <Text as="h2" variant="headingMd">
+                            Portal Font Family
+                          </Text>
+                          <Text as="p" tone="subdued">
+                            Select the font family for your customer portal. Bellefair is active by default.
                           </Text>
                           <Divider />
                           <Select
-                            label="Portal Font Family"
+                            label="Font Family Selection"
+                            labelHidden
                             options={[
-                              { label: "Amolih Luxury Signature (Bellefair & Inter)", value: "amolih" },
-                              { label: "Theme Default (Inherit Store Font)", value: "inherit" },
-                              { label: "Heritage Serif (Bellefair, Cormorant Garamond)", value: "Bellefair, 'Cormorant Garamond', serif" },
-                              { label: "Modern Clean Sans (Inter, Open Sans)", value: "Inter, 'Open Sans', -apple-system, sans-serif" },
-                              { label: "Poppins Clean Geometric", value: "Poppins, -apple-system, sans-serif" },
-                              { label: "Playfair Display Editorial", value: "Playfair Display, Georgia, serif" },
-                              { label: "Montserrat Modern", value: "Montserrat, -apple-system, sans-serif" },
-                              { label: "Plus Jakarta Sans Neutral", value: "Plus Jakarta Sans, sans-serif" },
+                              { label: "Bellefair (Default Luxury Serif)", value: "Bellefair, 'Cormorant Garamond', serif" },
+                              { label: "Inter (Modern Clean Sans)", value: "Inter, sans-serif" },
+                              { label: "Roboto (Clean Standard)", value: "Roboto, sans-serif" },
+                              { label: "Poppins (Geometric Sans)", value: "Poppins, sans-serif" },
+                              { label: "Playfair Display (Classic Editorial)", value: "Playfair Display, Georgia, serif" },
                             ]}
-                            value={fontFamily}
+                            value={fontFamily || "Bellefair, 'Cormorant Garamond', serif"}
                             onChange={setFontFamily}
-                          />
-                          <RangeSlider
-                            label="Text size"
-                            value={settings.colorTypography.textSize}
-                            min={12}
-                            max={22}
-                            unit="px"
-                            onChange={(v) => updateColorTypography("textSize", v)}
-                          />
-                          <RangeSlider
-                            label="Heading size"
-                            value={settings.colorTypography.headingSize}
-                            min={24}
-                            max={54}
-                            unit="px"
-                            onChange={(v) => updateColorTypography("headingSize", v)}
                           />
                         </BlockStack>
                       </Card>
@@ -1404,6 +1500,7 @@ export default function Index() {
                   fontFamily={fontFamily}
                   menuItems={menuItems}
                   config={config}
+                  shopDetails={shopDetails}
                   previewDevice={previewDevice}
                   setPreviewDevice={setPreviewDevice}
                   previewTab={previewTab}
@@ -1593,17 +1690,17 @@ export default function Index() {
                   size="slim"
                   onClick={() =>
                     handleAddPreset({
-                      label: "Chat with us",
+                      label: "Customer Support",
                       icon: "💬",
-                      destination: "https://wa.me/918233905718",
-                      linkType: "SUPPORT_ACTION",
-                      badgeText: "Online",
+                      destination: "/pages/contact",
+                      linkType: "SHOPIFY_STORE",
+                      badgeText: "Help",
                       badgeTone: "success",
-                      openInNewTab: true,
+                      openInNewTab: false,
                     })
                   }
                 >
-                  + WhatsApp Concierge
+                  + Support Page
                 </Button>
               </div>
             </div>
@@ -1748,8 +1845,8 @@ export default function Index() {
               label="Destination Link / Target"
               value={modalDestination}
               onChange={setModalDestination}
-              placeholder="e.g. details, orders, amolih-circle-progress-bar, addresses, https://wa.me/..."
-              helpText="For Internal Pages: 'details', 'orders', 'amolih-circle-progress-bar', or 'addresses'. For External: full URL."
+              placeholder="e.g. details, orders, vip-rewards, addresses, /pages/contact, https://..."
+              helpText="For Internal Pages: 'details', 'orders', 'vip-rewards', or 'addresses'. For External: full URL."
               autoComplete="off"
             />
 
