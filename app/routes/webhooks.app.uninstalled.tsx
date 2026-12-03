@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "@remix-run/node";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
+import { invalidateShopPortalCache } from "../services/portal-cache.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { shop, session, topic } = await authenticate.webhook(request);
@@ -14,6 +15,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         where: { shop },
       });
       console.log(`[Lifecycle Webhook] Purged ${deletedSessions.count} sessions for ${shop}`);
+      invalidateShopPortalCache(shop);
     }
 
     // 2. Note: Complete merchant data erasure (CustomPage, PortalConfig) is scheduled

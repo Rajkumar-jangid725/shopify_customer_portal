@@ -25,6 +25,8 @@ import {
 } from "@shopify/polaris";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
+import { invalidateShopPortalCache } from "../services/portal-cache.server";
+import { sanitizeCustomPageHtml } from "../services/sanitize.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
@@ -73,7 +75,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-|-$/g, "");
       }
-      const content = (formData.get("content") as string) || "";
+      const content = sanitizeCustomPageHtml((formData.get("content") as string) || "");
       const pageType = (formData.get("pageType") as string) || "RICH_TEXT";
       const visibility = (formData.get("visibility") as string) || "ALL";
       const isEnabled = formData.get("isEnabled") === "true";
@@ -125,6 +127,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         }
       }
 
+      invalidateShopPortalCache(shop);
       return json({ success: true, page: newPage });
     }
 
@@ -136,7 +139,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-|-$/g, "");
-      const content = (formData.get("content") as string) || "";
+      const content = sanitizeCustomPageHtml((formData.get("content") as string) || "");
       const pageType = (formData.get("pageType") as string) || "RICH_TEXT";
       const visibility = (formData.get("visibility") as string) || "ALL";
       const isEnabled = formData.get("isEnabled") === "true";
@@ -167,6 +170,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         },
       });
 
+      invalidateShopPortalCache(shop);
       return json({ success: true, page: updatedPage });
     }
 
@@ -179,6 +183,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         data: { isEnabled },
       });
 
+      invalidateShopPortalCache(shop);
       return json({ success: true, page: updatedPage });
     }
 
@@ -189,6 +194,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         where: { id, shop },
       });
 
+      invalidateShopPortalCache(shop);
       return json({ success: true });
     }
 

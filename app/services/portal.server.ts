@@ -1,4 +1,11 @@
 import prisma from "../db.server";
+import {
+  getCachedPortalConfig,
+  setCachedPortalConfig,
+  getCachedCustomPages,
+  setCachedCustomPages,
+  invalidateShopPortalCache,
+} from "./portal-cache.server";
 
 export interface MenuItemData {
   id?: string;
@@ -108,7 +115,12 @@ export const DEFAULT_MENU_ITEMS: Omit<MenuItemData, "id">[] = [
   },
 ];
 
-export async function getPortalConfig(shop: string) {
+export async function getPortalConfig(shop: string, options?: { bypassCache?: boolean }) {
+  if (!options?.bypassCache) {
+    const cached = getCachedPortalConfig(shop);
+    if (cached) return cached;
+  }
+
   try {
     let config = await prisma.portalConfig.findUnique({
       where: { shop },
@@ -155,6 +167,7 @@ export async function getPortalConfig(shop: string) {
       });
     }
 
+    setCachedPortalConfig(shop, config);
     return config;
   } catch (error) {
     console.error("Error retrieving portal config:", error);
@@ -271,7 +284,7 @@ export async function savePortalConfig(
       });
     }
 
-    return await prisma.portalConfig.findUnique({
+    const freshConfig = await prisma.portalConfig.findUnique({
       where: { shop },
       include: {
         menuItems: {
@@ -279,8 +292,37 @@ export async function savePortalConfig(
         },
       },
     });
+
+    invalidateShopPortalCache(shop);
+    if (freshConfig) {
+      setCachedPortalConfig(shop, freshConfig);
+    }
+
+    return freshConfig;
   } catch (error) {
     console.error("Error saving portal config:", error);
     throw error;
+  }
+}
+
+export async function getEnabledCustomPages(shop: string, options?: { bypassCache?: boolean }) {
+  if (!options?.bypassCache) {
+    const cached = getCachedCustomPages(shop);
+    if (cached) return cached;
+  }
+
+  try {
+    const pages = await prisma.customPage.findMany({
+      where: {
+        shop,
+        isEnabled: true,
+      },
+      orderBy: { position: "asc" },
+    });
+    setCachedCustomPages(shop, pages);
+    return pages;
+  } catch (error) {
+    console.error("Error loading custom pages:", error);
+    return [];
   }
 }

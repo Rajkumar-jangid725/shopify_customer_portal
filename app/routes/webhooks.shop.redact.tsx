@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "@remix-run/node";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
+import { invalidateShopPortalCache } from "../services/portal-cache.server";
 
 /**
  * Mandatory Shopify Compliance Webhook: shop/redact
@@ -21,6 +22,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     // 3. Delete active and offline sessions
     await db.session.deleteMany({ where: { shop } });
 
+    invalidateShopPortalCache(shop);
     console.log(`[GDPR Compliance] Completed full shop redaction for ${shop}`);
   } catch (err) {
     console.error(`[GDPR Compliance] Error redacting data for ${shop}:`, err);
