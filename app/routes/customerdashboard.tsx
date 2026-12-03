@@ -1,8 +1,43 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json, redirect } from "@remix-run/node";
 import { authenticate, unauthenticated } from "../shopify.server";
-import { getPortalConfig } from "../services/portal.server";
 import prisma from "../db.server";
+import { getPortalConfig, getEnabledCustomPages } from "../services/portal.server";
+import {
+  getCachedLiquidTemplate,
+  setCachedLiquidTemplate,
+  getCachedOrderTracking,
+  setCachedOrderTracking,
+  invalidateShopPortalCache,
+} from "../services/portal-cache.server";
+import {
+  sanitizeCustomCss,
+  sanitizeCustomPageHtml,
+} from "../services/sanitize.server";
+import {
+  buildCompleteThemePalette,
+  buildPortalCssVariables,
+  parsePortalSettingsJson,
+  resolvePortalThemeTokens,
+  scopePortalCustomCss,
+  type DetectedThemePalette,
+} from "../utils/portal-theme";
+import {
+  detectShopThemePalette,
+  invalidateThemePaletteCache,
+} from "../services/theme-colors.server";
+
+function compactDashboardStyles(html: string): string {
+  return html.replace(/<style>([\s\S]*?)<\/style>/i, (_match, css: string) => {
+    const compacted = css
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\s+/g, " ")
+      .replace(/\s*([{};,])\s*/g, "$1")
+      .replace(/;}/g, "}")
+      .trim();
+    return `<style>${compacted}</style>`;
+  });
+}
 
 type MenuItem = {
   label: string;
@@ -69,53 +104,53 @@ const COUNTRY_DIAL_CODES: Array<{
   label: string;
   names: string[];
 }> = [
-  { code: "+91", iso: "IN", label: "IN (+91)", names: ["india"] },
-  { code: "+1", iso: "US", label: "US/CA (+1)", names: ["united states", "usa", "canada"] },
-  { code: "+44", iso: "GB", label: "UK (+44)", names: ["united kingdom", "uk", "great britain"] },
-  { code: "+61", iso: "AU", label: "AU (+61)", names: ["australia"] },
-  { code: "+971", iso: "AE", label: "AE (+971)", names: ["united arab emirates", "uae"] },
-  { code: "+49", iso: "DE", label: "DE (+49)", names: ["germany"] },
-  { code: "+33", iso: "FR", label: "FR (+33)", names: ["france"] },
-  { code: "+39", iso: "IT", label: "IT (+39)", names: ["italy"] },
-  { code: "+34", iso: "ES", label: "ES (+34)", names: ["spain"] },
-  { code: "+31", iso: "NL", label: "NL (+31)", names: ["netherlands"] },
-  { code: "+65", iso: "SG", label: "SG (+65)", names: ["singapore"] },
-  { code: "+81", iso: "JP", label: "JP (+81)", names: ["japan"] },
-  { code: "+82", iso: "KR", label: "KR (+82)", names: ["south korea", "korea"] },
-  { code: "+86", iso: "CN", label: "CN (+86)", names: ["china"] },
-  { code: "+966", iso: "SA", label: "SA (+966)", names: ["saudi arabia"] },
-  { code: "+64", iso: "NZ", label: "NZ (+64)", names: ["new zealand"] },
-  { code: "+27", iso: "ZA", label: "ZA (+27)", names: ["south africa"] },
-  { code: "+55", iso: "BR", label: "BR (+55)", names: ["brazil"] },
-  { code: "+52", iso: "MX", label: "MX (+52)", names: ["mexico"] },
-  { code: "+41", iso: "CH", label: "CH (+41)", names: ["switzerland"] },
-  { code: "+46", iso: "SE", label: "SE (+46)", names: ["sweden"] },
-  { code: "+47", iso: "NO", label: "NO (+47)", names: ["norway"] },
-  { code: "+45", iso: "DK", label: "DK (+45)", names: ["denmark"] },
-  { code: "+353", iso: "IE", label: "IE (+353)", names: ["ireland"] },
-  { code: "+60", iso: "MY", label: "MY (+60)", names: ["malaysia"] },
-  { code: "+62", iso: "ID", label: "ID (+62)", names: ["indonesia"] },
-  { code: "+63", iso: "PH", label: "PH (+63)", names: ["philippines"] },
-  { code: "+66", iso: "TH", label: "TH (+66)", names: ["thailand"] },
-  { code: "+92", iso: "PK", label: "PK (+92)", names: ["pakistan"] },
-  { code: "+880", iso: "BD", label: "BD (+880)", names: ["bangladesh"] },
-  { code: "+94", iso: "LK", label: "LK (+94)", names: ["sri lanka"] },
-  { code: "+977", iso: "NP", label: "NP (+977)", names: ["nepal"] },
-  { code: "+974", iso: "QA", label: "QA (+974)", names: ["qatar"] },
-  { code: "+965", iso: "KW", label: "KW (+965)", names: ["kuwait"] },
-  { code: "+968", iso: "OM", label: "OM (+968)", names: ["oman"] },
-  { code: "+973", iso: "BH", label: "BH (+973)", names: ["bahrain"] },
-  { code: "+20", iso: "EG", label: "EG (+20)", names: ["egypt"] },
-  { code: "+234", iso: "NG", label: "NG (+234)", names: ["nigeria"] },
-  { code: "+254", iso: "KE", label: "KE (+254)", names: ["kenya"] },
-  { code: "+90", iso: "TR", label: "TR (+90)", names: ["turkey"] },
-  { code: "+48", iso: "PL", label: "PL (+48)", names: ["poland"] },
-  { code: "+351", iso: "PT", label: "PT (+351)", names: ["portugal"] },
-  { code: "+32", iso: "BE", label: "BE (+32)", names: ["belgium"] },
-  { code: "+43", iso: "AT", label: "AT (+43)", names: ["austria"] },
-  { code: "+852", iso: "HK", label: "HK (+852)", names: ["hong kong"] },
-  { code: "+886", iso: "TW", label: "TW (+886)", names: ["taiwan"] },
-];
+    { code: "+91", iso: "IN", label: "IN (+91)", names: ["india"] },
+    { code: "+1", iso: "US", label: "US/CA (+1)", names: ["united states", "usa", "canada"] },
+    { code: "+44", iso: "GB", label: "UK (+44)", names: ["united kingdom", "uk", "great britain"] },
+    { code: "+61", iso: "AU", label: "AU (+61)", names: ["australia"] },
+    { code: "+971", iso: "AE", label: "AE (+971)", names: ["united arab emirates", "uae"] },
+    { code: "+49", iso: "DE", label: "DE (+49)", names: ["germany"] },
+    { code: "+33", iso: "FR", label: "FR (+33)", names: ["france"] },
+    { code: "+39", iso: "IT", label: "IT (+39)", names: ["italy"] },
+    { code: "+34", iso: "ES", label: "ES (+34)", names: ["spain"] },
+    { code: "+31", iso: "NL", label: "NL (+31)", names: ["netherlands"] },
+    { code: "+65", iso: "SG", label: "SG (+65)", names: ["singapore"] },
+    { code: "+81", iso: "JP", label: "JP (+81)", names: ["japan"] },
+    { code: "+82", iso: "KR", label: "KR (+82)", names: ["south korea", "korea"] },
+    { code: "+86", iso: "CN", label: "CN (+86)", names: ["china"] },
+    { code: "+966", iso: "SA", label: "SA (+966)", names: ["saudi arabia"] },
+    { code: "+64", iso: "NZ", label: "NZ (+64)", names: ["new zealand"] },
+    { code: "+27", iso: "ZA", label: "ZA (+27)", names: ["south africa"] },
+    { code: "+55", iso: "BR", label: "BR (+55)", names: ["brazil"] },
+    { code: "+52", iso: "MX", label: "MX (+52)", names: ["mexico"] },
+    { code: "+41", iso: "CH", label: "CH (+41)", names: ["switzerland"] },
+    { code: "+46", iso: "SE", label: "SE (+46)", names: ["sweden"] },
+    { code: "+47", iso: "NO", label: "NO (+47)", names: ["norway"] },
+    { code: "+45", iso: "DK", label: "DK (+45)", names: ["denmark"] },
+    { code: "+353", iso: "IE", label: "IE (+353)", names: ["ireland"] },
+    { code: "+60", iso: "MY", label: "MY (+60)", names: ["malaysia"] },
+    { code: "+62", iso: "ID", label: "ID (+62)", names: ["indonesia"] },
+    { code: "+63", iso: "PH", label: "PH (+63)", names: ["philippines"] },
+    { code: "+66", iso: "TH", label: "TH (+66)", names: ["thailand"] },
+    { code: "+92", iso: "PK", label: "PK (+92)", names: ["pakistan"] },
+    { code: "+880", iso: "BD", label: "BD (+880)", names: ["bangladesh"] },
+    { code: "+94", iso: "LK", label: "LK (+94)", names: ["sri lanka"] },
+    { code: "+977", iso: "NP", label: "NP (+977)", names: ["nepal"] },
+    { code: "+974", iso: "QA", label: "QA (+974)", names: ["qatar"] },
+    { code: "+965", iso: "KW", label: "KW (+965)", names: ["kuwait"] },
+    { code: "+968", iso: "OM", label: "OM (+968)", names: ["oman"] },
+    { code: "+973", iso: "BH", label: "BH (+973)", names: ["bahrain"] },
+    { code: "+20", iso: "EG", label: "EG (+20)", names: ["egypt"] },
+    { code: "+234", iso: "NG", label: "NG (+234)", names: ["nigeria"] },
+    { code: "+254", iso: "KE", label: "KE (+254)", names: ["kenya"] },
+    { code: "+90", iso: "TR", label: "TR (+90)", names: ["turkey"] },
+    { code: "+48", iso: "PL", label: "PL (+48)", names: ["poland"] },
+    { code: "+351", iso: "PT", label: "PT (+351)", names: ["portugal"] },
+    { code: "+32", iso: "BE", label: "BE (+32)", names: ["belgium"] },
+    { code: "+43", iso: "AT", label: "AT (+43)", names: ["austria"] },
+    { code: "+852", iso: "HK", label: "HK (+852)", names: ["hong kong"] },
+    { code: "+886", iso: "TW", label: "TW (+886)", names: ["taiwan"] },
+  ];
 
 function resolveDialCodeFromCountry(countryOrIso?: string | null): string {
   const val = (countryOrIso || "").trim().toLowerCase();
@@ -220,6 +255,53 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const loggedInCustomerId = url.searchParams.get("logged_in_customer_id");
   const tab = (url.searchParams.get("tab") || "details").toLowerCase();
 
+  // Read formData early so lightweight theme palette sync works for any authenticated App Proxy request
+  const formData = await request.formData();
+  const actionType = (formData.get("action_type") as string) || "";
+
+  if (actionType === "sync_theme_palette") {
+    try {
+      const palette = buildCompleteThemePalette({
+        source: "live_storefront",
+        background: (formData.get("background") as string) || undefined,
+        surfaceBg: (formData.get("surface_bg") as string) || undefined,
+        text: (formData.get("text") as string) || undefined,
+        primary: (formData.get("primary") as string) || undefined,
+        primaryText: (formData.get("primary_text") as string) || undefined,
+        secondary: (formData.get("secondary") as string) || undefined,
+        secondaryText: (formData.get("secondary_text") as string) || undefined,
+      });
+
+      const existing = await prisma.portalConfig.findUnique({
+        where: { shop },
+        select: { id: true, baseFontSize: true },
+      });
+      if (existing) {
+        const currentSettings = parsePortalSettingsJson(existing.baseFontSize);
+        const prev = currentSettings.detectedThemePalette || {};
+        const changed =
+          prev.source !== "live_storefront" ||
+          prev.fullContainerBg !== palette.fullContainerBg ||
+          prev.foregroundText !== palette.foregroundText ||
+          prev.primaryBtnBg !== palette.primaryBtnBg ||
+          prev.primaryBtnText !== palette.primaryBtnText;
+
+        if (changed) {
+          currentSettings.detectedThemePalette = palette;
+          await prisma.portalConfig.update({
+            where: { shop },
+            data: { baseFontSize: JSON.stringify(currentSettings) },
+          });
+          invalidateShopPortalCache(shop);
+          invalidateThemePaletteCache(shop);
+        }
+      }
+      return json({ success: true, palette });
+    } catch (e) {
+      return json({ success: false }, { status: 200 });
+    }
+  }
+
   if (!loggedInCustomerId) {
     const errorMsg = "Please log in to your store account to save details.";
     if (isJson) {
@@ -252,8 +334,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     );
   }
 
-  const formData = await request.formData();
-  const actionType = (formData.get("action_type") as string) || "";
   const customerGid = `gid://shopify/Customer/${loggedInCustomerId.replace(/\D/g, "")}`;
 
   try {
@@ -406,7 +486,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
               },
             },
           );
-        } catch(e) {}
+        } catch (e) { }
       }
 
       if (isJson) {
@@ -503,7 +583,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
             }`,
             { variables: { addressId: addressGid, customerId: customerGid } },
           );
-        } catch(e) {}
+        } catch (e) { }
       }
 
       if (isJson) {
@@ -622,8 +702,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
     return redirect(`${pathPrefix}?tab=${encodeURIComponent(tab)}`);
   } catch (error: any) {
-    console.error("Dashboard action execution error:", error);
     let errorMsg = error?.message || "An unexpected error occurred while saving.";
+    console.error("Dashboard action execution error:", errorMsg);
     if (
       errorMsg.includes("Invalid API key") ||
       errorMsg.includes("unrecognized login") ||
@@ -631,6 +711,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       errorMsg.includes("401")
     ) {
       errorMsg = "Store authentication session has expired. Please open the Customer Account Portal app once in Shopify Admin (Apps > Customer Account Portal) to refresh authorization.";
+    } else if (errorMsg.includes("not approved to access")) {
+      errorMsg = "Protected Customer Data access is not yet enabled for this app in the Shopify Partner Dashboard.";
     }
     if (isJson) {
       return json({ success: false, error: errorMsg }, { status: 500 });
@@ -645,19 +727,268 @@ export const action = async ({ request }: ActionFunctionArgs) => {
  * App Proxy Dashboard Loader
  */
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { liquid, session } = await authenticate.public.appProxy(request);
+  const reqStartMs = performance.now();
+  const { liquid, session, admin } = await authenticate.public.appProxy(request);
   const url = new URL(request.url);
   const shop = session?.shop || url.searchParams.get("shop");
   if (!shop) {
     throw new Response("Missing required shop parameter.", { status: 400 });
   }
+
+  const noStoreJsonHeaders: Record<string, string> = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0",
+    Pragma: "no-cache",
+    Expires: "0",
+  };
+
+  // Live Portal Config + Scoped Custom CSS JSON endpoint (same-origin App Proxy for Embed Mode)
+  if (url.searchParams.get("portal_action") === "portal_config") {
+    const cfg = await getPortalConfig(shop);
+    const parsedSettings = parsePortalSettingsJson((cfg as any)?.baseFontSize);
+    const detectedThemePalette = await detectShopThemePalette(shop, {
+      existingDetectedPalette: parsedSettings?.detectedThemePalette || null,
+    });
+    const tokens = resolvePortalThemeTokens(cfg, parsedSettings, undefined, detectedThemePalette);
+    const cleanCustomCss = sanitizeCustomCss((cfg as any)?.customCss || "");
+    const embedCustomCss = scopePortalCustomCss(cleanCustomCss, "embed");
+    const storefrontCustomCss = scopePortalCustomCss(cleanCustomCss, "storefront");
+    return json(
+      {
+        success: true,
+        config: cfg,
+        tokens,
+        embedCustomCss,
+        storefrontCustomCss,
+      },
+      { status: 200, headers: noStoreJsonHeaders },
+    );
+  }
+
+  // Live Order & Courier Scan Tracking JSON endpoint (authenticated via Shopify App Proxy)
+  if (url.searchParams.get("portal_action") === "order_tracking") {
+    const noStoreHeaders: Record<string, string> = noStoreJsonHeaders;
+    const loggedInCustomerId = url.searchParams.get("logged_in_customer_id");
+    const rawOrderId = (url.searchParams.get("order_id") || "").trim();
+    const orderDigits = rawOrderId.replace(/\D/g, "");
+    const customerDigits = (loggedInCustomerId || "").replace(/\D/g, "");
+    const forceRefresh = url.searchParams.get("refresh") === "1";
+
+    if (!customerDigits || !orderDigits) {
+      return json(
+        { success: false, fallback: true, error: "Missing authentication or order ID." },
+        { status: customerDigits ? 400 : 401, headers: noStoreHeaders },
+      );
+    }
+
+    if (!forceRefresh) {
+      const cachedTracking = getCachedOrderTracking(shop, customerDigits, orderDigits);
+      if (cachedTracking) {
+        const durMs = (performance.now() - reqStartMs).toFixed(2);
+        return json(
+          { success: true, tracking: cachedTracking },
+          {
+            status: 200,
+            headers: {
+              ...noStoreHeaders,
+              "Server-Timing": `tracking;dur=${durMs}, cache;desc="HIT"`,
+            },
+          },
+        );
+      }
+    }
+
+    let adminClient = admin;
+    if (!adminClient) {
+      try {
+        const { admin: fallbackAdmin } = await unauthenticated.admin(shop);
+        adminClient = fallbackAdmin;
+      } catch (e) {
+        console.error("Failed to load fallback admin client for tracking:", e);
+      }
+    }
+
+    if (!adminClient) {
+      return json(
+        { success: false, fallback: true },
+        { status: 200, headers: noStoreHeaders },
+      );
+    }
+
+    try {
+      const orderGid = `gid://shopify/Order/${orderDigits}`;
+      const expectedCustomerGid = `gid://shopify/Customer/${loggedInCustomerId.replace(/\D/g, "")}`;
+
+      const response = await adminClient.graphql(
+        `#graphql
+        query getOrderCourierTracking($orderId: ID!) {
+          order(id: $orderId) {
+            id
+            name
+            createdAt
+            processedAt
+            cancelledAt
+            cancelReason
+            confirmed
+            displayFulfillmentStatus
+            displayFinancialStatus
+            paymentGatewayNames
+            customer {
+              id
+            }
+            fulfillments(first: 10) {
+              id
+              status
+              displayStatus
+              createdAt
+              updatedAt
+              inTransitAt
+              deliveredAt
+              estimatedDeliveryAt
+              trackingInfo(first: 5) {
+                company
+                number
+                url
+              }
+              events(first: 25, reverse: true) {
+                nodes {
+                  id
+                  status
+                  message
+                  happenedAt
+                  estimatedDeliveryAt
+                  city
+                  province
+                  country
+                  zip
+                  latitude
+                  longitude
+                }
+              }
+              fulfillmentLineItems(first: 20) {
+                nodes {
+                  quantity
+                  lineItem {
+                    title
+                    variantTitle
+                    sku
+                  }
+                }
+              }
+            }
+          }
+        }`,
+        { variables: { orderId: orderGid } },
+      );
+
+      const resJson = await response.json();
+      const orderNode = resJson?.data?.order;
+
+      if (!orderNode) {
+        return json(
+          { success: false, fallback: true },
+          { status: 200, headers: noStoreHeaders },
+        );
+      }
+
+      // Strict customer ownership verification
+      if (!orderNode.customer?.id || orderNode.customer.id !== expectedCustomerGid) {
+        return json(
+          { success: false, fallback: true, error: "Unauthorized order access." },
+          { status: 403, headers: noStoreHeaders },
+        );
+      }
+
+      const fulfillments = (orderNode.fulfillments || []).map((f: any) => ({
+        id: f.id,
+        status: f.status || "",
+        displayStatus: f.displayStatus || f.status || "",
+        createdAt: f.createdAt || null,
+        updatedAt: f.updatedAt || null,
+        inTransitAt: f.inTransitAt || null,
+        deliveredAt: f.deliveredAt || null,
+        estimatedDeliveryAt: f.estimatedDeliveryAt || null,
+        trackingInfo: (f.trackingInfo || []).map((t: any) => ({
+          company: t.company || "",
+          number: t.number || "",
+          url: t.url || "",
+        })),
+        events: (f.events?.nodes || []).map((ev: any) => ({
+          id: ev.id,
+          status: ev.status || "",
+          message: ev.message || "",
+          happenedAt: ev.happenedAt || null,
+          estimatedDeliveryAt: ev.estimatedDeliveryAt || null,
+          city: ev.city || "",
+          province: ev.province || "",
+          country: ev.country || "",
+          zip: ev.zip || "",
+          latitude: ev.latitude ?? null,
+          longitude: ev.longitude ?? null,
+        })),
+        items: (f.fulfillmentLineItems?.nodes || []).map((fli: any) => ({
+          quantity: fli.quantity || 1,
+          title: fli.lineItem?.title || "",
+          variantTitle: fli.lineItem?.variantTitle || "",
+          sku: fli.lineItem?.sku || "",
+        })),
+      }));
+
+      const trackingPayload = {
+        id: orderNode.id,
+        name: orderNode.name,
+        createdAt: orderNode.createdAt || null,
+        processedAt: orderNode.processedAt || null,
+        cancelledAt: orderNode.cancelledAt || null,
+        cancelReason: orderNode.cancelReason || null,
+        confirmed: orderNode.confirmed ?? true,
+        displayFulfillmentStatus: orderNode.displayFulfillmentStatus || "",
+        displayFinancialStatus: orderNode.displayFinancialStatus || "",
+        paymentGatewayNames: orderNode.paymentGatewayNames || [],
+        fulfillments,
+      };
+      setCachedOrderTracking(shop, customerDigits, orderDigits, trackingPayload);
+
+      const durMs = (performance.now() - reqStartMs).toFixed(2);
+      return json(
+        {
+          success: true,
+          tracking: trackingPayload,
+        },
+        {
+          status: 200,
+          headers: {
+            ...noStoreHeaders,
+            "Server-Timing": `tracking;dur=${durMs}, cache;desc="MISS"`,
+          },
+        },
+      );
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes("not approved to access")) {
+        console.warn(
+          `[order_tracking] Protected Customer Data access for Order is not enabled for ${shop}; falling back to Liquid order data.`,
+        );
+      } else {
+        console.error("Error fetching live order tracking:", errMsg);
+      }
+      return json(
+        { success: false, fallback: true },
+        { status: 200, headers: noStoreHeaders },
+      );
+    }
+  }
+
   const pathPrefix =
     url.searchParams.get("path_prefix") || "/apps/customerdashboard";
   const tab = (url.searchParams.get("tab") || "details").toLowerCase();
   const successMessage = url.searchParams.get("success") || "";
   const errorMessage = url.searchParams.get("error") || "";
 
-  const config = await getPortalConfig(shop);
+  // Fetch config & enabled custom pages in parallel (with per-shop TTL caching)
+  const [config, customPages] = await Promise.all([
+    getPortalConfig(shop),
+    getEnabledCustomPages(shop),
+  ]);
 
   let appSettings: any = {};
   try {
@@ -687,38 +1018,43 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     (config as any).circlePageUrl || "vip-rewards";
   const activeTab = resolveActiveTab(tab, menuItems, circlePageUrl);
 
-  let customPages: any[] = [];
-  try {
-    customPages = await prisma.customPage.findMany({
-      where: {
-        shop,
-        isEnabled: true,
-      },
-      orderBy: { position: "asc" },
+  const canUseTemplateCache = !successMessage && !errorMessage;
+  let renderedLiquid = canUseTemplateCache
+    ? getCachedLiquidTemplate(shop, activeTab, pathPrefix)
+    : undefined;
+  const templateCacheStatus = renderedLiquid ? "HIT" : "MISS";
+
+  if (!renderedLiquid) {
+    const detectedThemePalette = await detectShopThemePalette(shop, {
+      existingDetectedPalette: appSettings?.detectedThemePalette || null,
     });
-  } catch (e) {
-    console.error("Error loading custom pages:", e);
+    renderedLiquid = compactDashboardStyles(
+      renderDashboardHtml({
+        config,
+        menuItems,
+        activeTab,
+        pathPrefix,
+        circlePageUrl,
+        successMessage,
+        errorMessage,
+        customPages,
+        detectedThemePalette,
+      }),
+    );
+    if (canUseTemplateCache) {
+      setCachedLiquidTemplate(shop, activeTab, pathPrefix, renderedLiquid);
+    }
   }
 
-  return liquid(
-    renderDashboardHtml({
-      config,
-      menuItems,
-      activeTab,
-      pathPrefix,
-      circlePageUrl,
-      successMessage,
-      errorMessage,
-      customPages,
-    }),
-    {
-      headers: {
-        "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0",
-        Pragma: "no-cache",
-        Expires: "0",
-      },
+  const totalDurMs = (performance.now() - reqStartMs).toFixed(2);
+  return liquid(renderedLiquid, {
+    headers: {
+      "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0",
+      Pragma: "no-cache",
+      Expires: "0",
+      "Server-Timing": `app;dur=${totalDurMs}, cache;desc="${templateCacheStatus}"`,
     },
-  );
+  });
 };
 
 function isCircleTab(tab: string, circlePageUrl?: string | null) {
@@ -774,16 +1110,6 @@ function isExternalItem(item: MenuItem) {
   return /^https?:\/\//i.test(destination) || destination.startsWith("/");
 }
 
-function sanitizeHtml(dirty: string): string {
-  return (dirty || "")
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, "")
-    .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, "")
-    .replace(/<embed\b[^<]*(?:(?!<\/embed>)<[^<]*)*<\/embed>/gi, "")
-    .replace(/on\w+\s*=\s*(?:'[^']*'|"[^"]*"|[^\s>]+)/gi, "")
-    .replace(/javascript:/gi, "blocked-javascript:");
-}
-
 function renderDashboardHtml({
   config,
   menuItems,
@@ -793,6 +1119,7 @@ function renderDashboardHtml({
   successMessage,
   errorMessage,
   customPages = [],
+  detectedThemePalette = null,
 }: {
   config: {
     portalTitle?: string | null;
@@ -814,6 +1141,8 @@ function renderDashboardHtml({
     supportUrl?: string | null;
     circleTierTitle?: string | null;
     circlePageUrl?: string | null;
+    baseFontSize?: string | null;
+    customCss?: string | null;
   };
   menuItems: MenuItem[];
   activeTab: string;
@@ -822,100 +1151,47 @@ function renderDashboardHtml({
   successMessage: string;
   errorMessage: string;
   customPages?: any[];
+  detectedThemePalette?: DetectedThemePalette | null;
 }) {
-  let appSettings: any = {};
-  try {
-    if (config.baseFontSize && config.baseFontSize.startsWith("{")) {
-      appSettings = JSON.parse(config.baseFontSize);
-    }
-  } catch (e) { }
+  const appSettings = parsePortalSettingsJson(config.baseFontSize);
+  const tokens = resolvePortalThemeTokens(config, appSettings, undefined, detectedThemePalette);
+  const scopedCustomCss = scopePortalCustomCss(
+    sanitizeCustomCss((config as any).customCss || ""),
+    "storefront",
+  );
+  const isInheritingTheme = tokens.isInheritingTheme;
+  const savedLivePalette = appSettings?.detectedThemePalette || null;
+  const savedLiveSig =
+    savedLivePalette && savedLivePalette.source === "live_storefront"
+      ? `${savedLivePalette.fullContainerBg || ""}|${savedLivePalette.foregroundText || ""}|${savedLivePalette.primaryBtnBg || ""}|${savedLivePalette.primaryBtnText || ""}`
+      : "";
 
   const title = escapeHtml(config.portalTitle || "Customer Account Portal");
   const welcome = escapeHtml(config.welcomeMessage || "Welcome back");
-  const primary = escapeHtml(
-    appSettings?.navigationStyle?.activeItemBg ||
-    appSettings?.colorTypography?.primaryBtnBg ||
-    config.primaryColor ||
-    "#008060"
-  );
-  const secondaryColor = escapeHtml(
-    (config as any).secondaryColor || "#F1F5F9"
-  );
-  const cardBgColor = escapeHtml(
-    (config as any).cardBgColor || "#FFFFFF"
-  );
-  const borderColor = escapeHtml(
-    (config as any).borderColor || "#E2E8F0"
-  );
-  const headingColor = escapeHtml(
-    (config as any).headingColor || "#0F172A"
-  );
-  const borderRadius = escapeHtml(
-    (config as any).borderRadius || "8px"
-  );
-  const sidebarBg = escapeHtml(
-    appSettings?.navigationStyle?.itemsBg ||
-    appSettings?.colorTypography?.halfContainerBg ||
-    config.sidebarBgColor ||
-    "#F8FAFC"
-  );
-  const textColor = escapeHtml(
-    appSettings?.colorTypography?.headingColor ||
-    config.textColor ||
-    "#1A1A1A"
-  );
-  const rawFontFamily = config.fontFamily || "inherit";
-  const supportUrl =
-    config.supportUrl ||
-    "";
+  const supportUrl = config.supportUrl || "";
   const circleTitle = escapeHtml(
     config.circleTierTitle || "VIP Tier Progress",
   );
 
-  // PORTAL TYPOGRAPHY ARCHITECTURE:
-  // Storefront font stack:
-  // Headings/Serifs: 'Bellefair', 'Cormorant Garamond' (Editorial Luxury)
-  // Interface/Body: 'Inter', 'Open Sans' (Modern Clean Sans)
-  const isInheritTheme =
-    !rawFontFamily ||
-    rawFontFamily === "inherit" ||
-    rawFontFamily === "bellefair" ||
-    rawFontFamily.toLowerCase().includes("inherit") ||
-    rawFontFamily.toLowerCase().includes("bellefair") ||
-    rawFontFamily.toLowerCase().includes("theme");
-
-  // Always preload and load Google Fonts for Bellefair, Cormorant Garamond, Inter, and Open Sans
-  let googleFontLink = `
+  // Non-blocking Google Fonts (matches Live Storefront Preview 1:1)
+  const baseFontHref = escapeHtml(tokens.googleFontsHref);
+  const googleFontLink = `
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bellefair&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400;1,600&family=Inter:wght@300;400;500;600;700&family=Open+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">`;
-
-  let bodyFontFamily =
-    "var(--font-body-family, 'Inter', 'Open Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)";
-  let headingFontFamily =
-    "var(--font-heading-family, 'Bellefair', 'Cormorant Garamond', Garamond, Georgia, serif)";
-
-  if (!isInheritTheme) {
-    const fontName = rawFontFamily.split(",")[0].replace(/['"]/g, "").trim();
-    if (
-      fontName &&
-      !fontName.startsWith("-apple-system") &&
-      fontName !== "sans-serif" &&
-      fontName !== "serif"
-    ) {
-      googleFontLink += `
-<link href="https://fonts.googleapis.com/css2?family=${encodeURIComponent(fontName)}:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400;1,600&display=swap" rel="stylesheet">`;
-      bodyFontFamily = `'${fontName}', var(--font-body-family, 'Inter', sans-serif)`;
-      headingFontFamily = `'${fontName}', var(--font-heading-family, 'Bellefair', serif)`;
-    } else {
-      bodyFontFamily = escapeHtml(rawFontFamily);
-      headingFontFamily = escapeHtml(rawFontFamily);
-    }
-  }
+<link rel="stylesheet" href="${baseFontHref}" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="${baseFontHref}"></noscript>`;
 
   const effectiveTab = isCircleTab(activeTab, circlePageUrl)
     ? "vip-rewards"
     : (activeTab || "orders").toLowerCase();
+  const mobileNavStyle = tokens.mobileStyle;
+  const activeMenuEntry = menuItems.find((item) => {
+    let d = (item.destination || "details").toLowerCase();
+    if (d.includes("circle") || d.includes("progress")) d = "vip-rewards";
+    return !isExternalItem(item) && (d === effectiveTab || (isCircleTab(d, circlePageUrl) && effectiveTab === "vip-rewards"));
+  }) || menuItems[0];
+  const activeMenuLabel = escapeHtml((activeMenuEntry?.label || "Account Menu").trim());
+  const activeMenuIcon = escapeHtml(activeMenuEntry?.icon || "☰");
 
   const menuHtml = menuItems
     .map((item) => {
@@ -950,9 +1226,9 @@ function renderDashboardHtml({
     })
     .join("");
 
-  const ordersPanelHtml = renderOrdersPanel(pathPrefix);
-  const addressesPanelHtml = renderAddressesPanel(config, pathPrefix);
-  const detailsPanelHtml = renderDetailsPanel(config, supportUrl, pathPrefix);
+  const ordersPanelHtml = renderOrdersPanel(pathPrefix, supportUrl, appSettings);
+  const addressesPanelHtml = renderAddressesPanel(config, pathPrefix, appSettings);
+  const detailsPanelHtml = renderDetailsPanel(config, supportUrl, pathPrefix, appSettings);
   const vipRewardsPanelHtml = renderVipRewardsPanel(circleTitle, circlePageUrl);
 
   const customPagePanelsHtml = (customPages || [])
@@ -1001,54 +1277,23 @@ function renderDashboardHtml({
 {% assign localized_proxy_path = market_prefix | append: '${pathPrefix}' %}
 ${googleFontLink}
 <style>
-  :root {
-    --portal-primary: ${primary};
-    --portal-secondary: ${secondaryColor};
-    --portal-bg: ${cardBgColor};
-    --portal-sidebar: ${sidebarBg};
-    --portal-card-bg: ${cardBgColor};
-    --portal-border: ${borderColor};
-    --portal-text: ${textColor};
-    --portal-heading: ${headingColor};
-    --portal-radius: ${borderRadius};
-    --portal-radius-sm: calc(${borderRadius} / 2);
-
-    /* Secondary and supporting palette variables */
-    --portal-primary-dark: ${primary};
-    --portal-primary-light: rgba(66, 110, 109, 0.08);
-    --portal-gold: ${primary};
-    --portal-gold-dark: ${primary};
-    --portal-gold-light: #FBF8F3;
-    --portal-gold-border: ${borderColor};
-    --portal-text-muted: #64748B;
-    --portal-border-light: #F4EFEB;
-    --portal-font-luxury: 'Bellefair', 'Cormorant Garamond', Garamond, Georgia, serif;
-    --portal-font-editorial: 'Cormorant Garamond', 'Bellefair', Garamond, Georgia, serif;
-    --portal-font-modern: 'Inter', 'Open Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    --portal-font-family: ${bodyFontFamily};
-    --portal-heading-font: ${headingFontFamily};
-    --portal-radius-lg: 16px;
-    --portal-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.04);
-    --portal-shadow: 0 4px 20px -2px rgba(53, 94, 89, 0.06), 0 2px 6px -1px rgba(0, 0, 0, 0.04);
-    --portal-shadow-hover: 0 10px 25px -4px rgba(53, 94, 89, 0.12), 0 4px 10px -2px rgba(0, 0, 0, 0.06);
-    --portal-btn-bg: ${escapeHtml(appSettings?.colorTypography?.primaryBtnBg || primary)};
-    --portal-btn-text: ${escapeHtml(appSettings?.colorTypography?.primaryBtnText || "#FFFFFF")};
-    --portal-btn-hover: ${escapeHtml(appSettings?.colorTypography?.primaryBtnHover || "#24423E")};
-    --portal-container-bg: ${escapeHtml(appSettings?.colorTypography?.fullContainerBg || "#FAF7F2")};
-    --portal-half-container-bg: ${escapeHtml(appSettings?.colorTypography?.halfContainerBg || "#FFFFFF")};
-    --portal-nav-border: ${escapeHtml(appSettings?.navigationStyle?.border || "#E5E5E5")};
-    --portal-nav-header-bg: ${escapeHtml(appSettings?.navigationStyle?.headerBg || "#FDF8F3")};
-    --portal-nav-active-bg: ${escapeHtml(appSettings?.navigationStyle?.activeItemBg || primary)};
-    --portal-nav-active-text: ${escapeHtml(appSettings?.navigationStyle?.activeItemText || "#FFFFFF")};
-    --portal-nav-hover-bg: ${escapeHtml(appSettings?.navigationStyle?.hoverItemBg || "#C5A880")};
-    --portal-heading-size: ${escapeHtml(appSettings?.colorTypography?.headingSize ? appSettings.colorTypography.headingSize + "px" : "32px")};
-    --portal-body-size: ${escapeHtml(appSettings?.colorTypography?.textSize ? appSettings.colorTypography.textSize + "px" : "14px")};
-    --portal-menu-size: ${escapeHtml(appSettings?.navigationStyle?.menuTextSize ? appSettings.navigationStyle.menuTextSize + "px" : "14px")};
+  :root,
+  .portal-page-outer {
+    ${buildPortalCssVariables(tokens)}
   }
 
   html, body {
     overflow-x: hidden;
     max-width: 100vw;
+  }
+
+  .portal-page-outer {
+    background-color: var(--portal-container-bg);
+    width: 100%;
+    min-height: 70vh;
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
   }
 
   /* SPA Tab Panels & Instant Transitions */
@@ -1069,11 +1314,12 @@ ${googleFontLink}
     }
   }
 
-  .portal-dashboard {
+  .portal-page-outer .portal-dashboard {
     font-family: var(--portal-font-family);
-    font-size: 16px;
+    font-size: var(--portal-body-size);
     text-align: left;
     color: var(--portal-text);
+    background: transparent;
     width: 100%;
     max-width: 1220px;
     margin: 0 auto;
@@ -1092,14 +1338,14 @@ ${googleFontLink}
   .portal-dashboard h2,
   .portal-dashboard h3,
   .portal-dashboard h4,
-  .portal-serif {
+  .portal-dashboard .portal-serif {
     font-family: var(--portal-heading-font);
     font-weight: 400;
-    color: var(--portal-text);
+    color: var(--portal-heading);
     letter-spacing: 0.015em;
   }
-  .portal-dashboard h1 { margin: 0; font-size: 38px; line-height: 1.15; }
-  .portal-dashboard h2 { margin: 0 0 6px; font-size: 25px; line-height: 1.25; }
+  .portal-dashboard h1 { margin: 0; font-size: var(--portal-hero-size); line-height: 1.15; }
+  .portal-dashboard h2 { margin: 0 0 6px; font-size: var(--portal-heading-size); line-height: 1.25; }
   .portal-dashboard h3 { margin: 0 0 6px; font-size: 20px; font-family: var(--portal-font-editorial); }
   .portal-dashboard input,
   .portal-dashboard button,
@@ -1107,13 +1353,13 @@ ${googleFontLink}
   .portal-dashboard textarea,
   .portal-dashboard label,
   .portal-dashboard a {
-    font-family: var(--portal-font-modern);
+    font-family: var(--portal-font-family);
   }
 
-  /* Luxury Hero Customer Header */
-  .portal-hero-banner {
-    background: linear-gradient(135deg, #FAF7F2 0%, #F5EFE6 50%, #FAF7F2 100%);
-    border: 1px solid var(--portal-gold-border);
+  /* Hero Customer Header */
+  .portal-dashboard .portal-hero-banner {
+    background: var(--portal-foreground);
+    border: 1px solid var(--portal-border);
     border-radius: var(--portal-radius-lg);
     padding: 28px 32px;
     margin-bottom: 32px;
@@ -1126,7 +1372,7 @@ ${googleFontLink}
     overflow: hidden;
     box-shadow: var(--portal-shadow);
   }
-  .portal-hero-banner::after {
+  .portal-dashboard .portal-hero-banner::after {
     content: "{{ shop.name | escape }}";
     position: absolute;
     right: 20px;
@@ -1134,12 +1380,13 @@ ${googleFontLink}
     font-family: var(--portal-heading-font);
     font-size: 80px;
     font-weight: 700;
-    color: rgba(197, 168, 128, 0.07);
+    color: var(--portal-foreground-text);
+    opacity: 0.05;
     letter-spacing: 0.25em;
     pointer-events: none;
     user-select: none;
   }
-  .portal-hero-tag {
+  .portal-dashboard .portal-hero-tag {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -1147,38 +1394,45 @@ ${googleFontLink}
     font-weight: 600;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    color: var(--portal-gold-dark);
-    background: #FFFFFF;
-    border: 1px solid var(--portal-gold-border);
+    color: var(--portal-label);
+    background: var(--portal-card-bg);
+    border: 1px solid var(--portal-border);
     padding: 4px 12px;
     border-radius: 999px;
     margin-bottom: 8px;
   }
-  .portal-hero-title {
+  .portal-dashboard .portal-hero-title {
     font-family: var(--portal-heading-font);
-    font-size: 34px;
-    color: var(--portal-text);
+    font-size: var(--portal-hero-size);
+    color: var(--portal-heading);
     margin: 0;
     line-height: 1.2;
+    position: relative;
+    z-index: 1;
   }
-  .portal-hero-sub {
-    color: var(--portal-text-muted);
+  .portal-dashboard .portal-hero-sub {
+    color: var(--portal-text);
+    opacity: 0.8;
     font-size: 15px;
     margin: 6px 0 0;
-    font-family: var(--portal-font-modern);
+    font-family: var(--portal-font-family);
     letter-spacing: 0.01em;
+    position: relative;
+    z-index: 1;
   }
-  .portal-hero-stats {
+  .portal-dashboard .portal-hero-stats {
     display: flex;
     align-items: center;
     gap: 24px;
+    position: relative;
+    z-index: 1;
   }
-  .portal-avatar-circle {
+  .portal-dashboard .portal-avatar-circle {
     width: 54px;
     height: 54px;
     border-radius: 50%;
-    background: #FFFFFF;
-    border: 2px solid var(--portal-gold);
+    background: var(--portal-card-bg);
+    border: 2px solid var(--portal-primary);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1186,21 +1440,22 @@ ${googleFontLink}
     font-size: 22px;
     color: var(--portal-primary);
     font-weight: 500;
-    box-shadow: 0 4px 10px rgba(197, 168, 128, 0.2);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+    flex-shrink: 0;
   }
 
   /* Layout Structure */
-  .portal-layout {
+  .portal-dashboard .portal-layout {
     display: grid;
     grid-template-columns: minmax(240px, 280px) minmax(0, 1fr);
     gap: 32px;
     align-items: start;
   }
 
-  /* Luxury Sidebar & Linear Navigation */
-  .portal-sidebar {
+  /* Sidebar & Linear Navigation */
+  .portal-dashboard .portal-sidebar {
     background: var(--portal-sidebar);
-    border: 1px solid var(--portal-border);
+    border: 1px solid var(--portal-nav-border);
     border-radius: var(--portal-radius-lg);
     padding: 14px;
     box-shadow: var(--portal-shadow);
@@ -1208,73 +1463,80 @@ ${googleFontLink}
     flex-direction: column;
     gap: 6px;
   }
-  .portal-nav-scroll-wrapper {
+  .portal-dashboard .portal-nav-scroll-wrapper {
     position: relative;
     width: 100%;
   }
-  .portal-nav-scroll-track {
+  .portal-dashboard .portal-nav-scroll-track {
     display: flex;
     flex-direction: column;
     gap: 6px;
     width: 100%;
   }
-  .portal-sidebar-profile {
-    padding: 16px 16px 18px;
-    border-bottom: 1px solid var(--portal-border);
+  .portal-dashboard .portal-sidebar-profile {
+    padding: 14px 14px 16px;
+    background: var(--portal-nav-header-bg);
+    border-bottom: 1px solid var(--portal-nav-border);
+    border-radius: var(--portal-radius-sm);
     margin-bottom: 8px;
     display: flex;
     align-items: center;
     gap: 12px;
   }
-  .portal-sidebar-name {
+  .portal-dashboard .portal-sidebar-name {
     font-family: var(--portal-font-editorial);
     font-size: 18px;
     font-weight: 600;
-    color: var(--portal-text);
+    color: var(--portal-nav-customer-name);
     line-height: 1.25;
   }
-  .portal-sidebar-email {
+  .portal-dashboard .portal-sidebar-email {
     font-size: 12px;
     color: var(--portal-text-muted);
     word-break: break-all;
-    font-family: var(--portal-font-modern);
+    font-family: var(--portal-font-family);
     margin-top: 2px;
   }
-  .portal-menu-item {
+  .portal-dashboard .portal-menu-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 14px 16px;
+    padding: 13px 16px;
     border-radius: var(--portal-radius-sm);
     text-decoration: none;
-    color: var(--portal-text);
-    font-size: 15px;
+    color: var(--portal-nav-item-text);
+    font-size: var(--portal-menu-size);
     font-weight: 500;
-    font-family: var(--portal-font-modern);
+    font-family: var(--portal-font-family);
     transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     position: relative;
   }
-  .portal-menu-item:hover {
-    background: rgba(53, 94, 89, 0.05);
-    color: var(--portal-primary);
+  .portal-dashboard .portal-menu-item:not(.is-active):hover {
+    background: var(--portal-nav-hover-bg);
+    color: var(--portal-nav-hover-text);
     transform: translateX(2px);
   }
-  .portal-menu-item.is-active {
-    background: var(--portal-nav-active-bg, var(--portal-primary, #426E6D)) !important;
-    color: var(--portal-nav-active-text, #FFFFFF) !important;
+  .portal-dashboard .portal-menu-item:not(.is-active):hover .portal-menu-label,
+  .portal-dashboard .portal-menu-item:not(.is-active):hover .portal-icon,
+  .portal-dashboard .portal-menu-item:not(.is-active):hover span:not(.portal-badge) {
+    color: var(--portal-nav-hover-text);
+  }
+  .portal-dashboard .portal-menu-item.is-active {
+    background: var(--portal-nav-active-bg);
+    color: var(--portal-nav-active-text);
     font-weight: 600;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
   }
-  .portal-menu-item.is-active .portal-menu-label,
-  .portal-menu-item.is-active .portal-icon,
-  .portal-menu-item.is-active span {
-    color: var(--portal-nav-active-text, #FFFFFF) !important;
-    fill: var(--portal-nav-active-text, #FFFFFF) !important;
+  .portal-dashboard .portal-menu-item.is-active .portal-menu-label,
+  .portal-dashboard .portal-menu-item.is-active .portal-icon,
+  .portal-dashboard .portal-menu-item.is-active span:not(.portal-badge) {
+    color: var(--portal-nav-active-text);
+    fill: var(--portal-nav-active-text);
   }
-  .portal-menu-label { display: inline-flex; align-items: center; gap: 12px; }
-  .portal-icon { width: 22px; text-align: center; font-size: 17px; }
-  .portal-badge {
+  .portal-dashboard .portal-menu-label { display: inline-flex; align-items: center; gap: 12px; }
+  .portal-dashboard .portal-icon { width: 22px; text-align: center; font-size: 17px; }
+  .portal-dashboard .portal-badge {
     display: inline-flex;
     align-items: center;
     border-radius: 999px;
@@ -1286,55 +1548,55 @@ ${googleFontLink}
     font-weight: 600;
     letter-spacing: 0.04em;
   }
-  .portal-menu-item.is-active .portal-badge {
+  .portal-dashboard .portal-menu-item.is-active .portal-badge {
     background: rgba(255, 255, 255, 0.22);
-    color: #FFFFFF;
+    color: var(--portal-nav-active-text) !important;
   }
 
-  /* Sidebar WhatsApp Concierge Card (Desktop) */
-  .portal-sidebar-concierge {
+  /* Sidebar Support Card (Desktop) */
+  .portal-dashboard .portal-sidebar-concierge {
     margin-top: 16px;
     padding: 16px;
-    background: #FFFFFF;
-    border: 1px solid var(--portal-border);
+    background: var(--portal-card-bg);
+    border: 1px solid var(--portal-nav-border);
     border-radius: var(--portal-radius-sm);
     text-align: center;
   }
-  .portal-concierge-title {
+  .portal-dashboard .portal-concierge-title {
     font-family: var(--portal-font-editorial);
     font-size: 16px;
     font-weight: 600;
     margin: 0 0 4px;
-    color: var(--portal-text);
+    color: var(--portal-heading);
   }
-  .portal-concierge-desc {
+  .portal-dashboard .portal-concierge-desc {
     font-size: 12px;
     color: var(--portal-text-muted);
     margin: 0 0 10px;
   }
-  .portal-concierge-btn {
+  .portal-dashboard .portal-concierge-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
     width: 100%;
     padding: 10px 14px;
-    background: var(--portal-primary);
-    color: #FFFFFF !important;
+    background: var(--portal-btn-bg);
+    color: var(--portal-btn-text) !important;
     border-radius: var(--portal-radius-sm);
     text-decoration: none;
     font-size: 13px;
     font-weight: 600;
     letter-spacing: 0.02em;
-    transition: opacity 0.15s ease;
+    transition: background 0.15s ease, opacity 0.15s ease;
   }
-  .portal-concierge-btn:hover { opacity: 0.92; }
-  .portal-sidebar-logout {
+  .portal-dashboard .portal-concierge-btn:hover { background: var(--portal-btn-hover); }
+  .portal-dashboard .portal-sidebar-logout {
     margin-top: 8px;
     padding: 12px 16px;
-    border-top: 1px solid var(--portal-border-light);
+    border-top: 1px solid var(--portal-nav-border);
   }
-  .portal-logout-link {
+  .portal-dashboard .portal-logout-link {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -1343,7 +1605,7 @@ ${googleFontLink}
     text-decoration: none;
     transition: color 0.15s;
   }
-  .portal-logout-link:hover { color: #DC2626; }
+  .portal-dashboard .portal-logout-link:hover { color: #DC2626; }
 
   /* Mobile Footer Actions (Concierge & Logout) - Hidden on desktop */
   .portal-mobile-footer-strip {
@@ -1380,18 +1642,18 @@ ${googleFontLink}
       gap: 20px;
     }
 
-    /* Transform Sidebar into Linear Horizontal Scrollable Pill Bar */
+    /* Transform Sidebar into Linear Horizontal Scrollable Pill Bar (No outer border box) */
     .portal-sidebar {
       position: sticky;
       top: 10px;
       z-index: 45;
-      background: rgba(251, 248, 245, 0.96);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      border: 1px solid var(--portal-border);
-      border-radius: 16px;
-      padding: 6px;
-      box-shadow: 0 4px 18px rgba(53, 94, 89, 0.08);
+      background: transparent;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      border: none;
+      border-radius: 0;
+      padding: 0;
+      box-shadow: none;
       gap: 0;
       margin-bottom: 8px;
       width: 100%;
@@ -1445,7 +1707,7 @@ ${googleFontLink}
       box-sizing: border-box;
     }
 
-    .portal-menu-item {
+    .portal-dashboard .portal-menu-item {
       flex: 0 0 auto;
       display: inline-flex;
       align-items: center;
@@ -1453,32 +1715,33 @@ ${googleFontLink}
       gap: 8px;
       padding: 9px 18px;
       border-radius: 999px;
-      background: #FFFFFF;
-      border: 1px solid var(--portal-border);
-      font-size: 14px;
+      background: var(--portal-sidebar);
+      border: 1px solid var(--portal-nav-border);
+      font-size: var(--portal-menu-size);
       font-weight: 500;
-      color: var(--portal-text);
+      color: var(--portal-nav-item-text);
       scroll-snap-align: center;
       white-space: nowrap;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
       transition: all 0.2s ease;
     }
-    .portal-menu-item:hover {
+    .portal-dashboard .portal-menu-item:not(.is-active):hover {
       transform: none;
-      background: rgba(53, 94, 89, 0.05);
+      background: var(--portal-nav-hover-bg);
+      color: var(--portal-nav-hover-text);
     }
-    .portal-menu-item.is-active {
-      background: var(--portal-nav-active-bg, var(--portal-primary, #426E6D)) !important;
-      color: var(--portal-nav-active-text, #FFFFFF) !important;
-      border-color: var(--portal-nav-active-bg, var(--portal-primary, #426E6D)) !important;
-      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
+    .portal-dashboard .portal-menu-item.is-active {
+      background: var(--portal-nav-active-bg);
+      color: var(--portal-nav-active-text);
+      border-color: var(--portal-nav-active-bg);
+      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.16);
       font-weight: 600;
     }
-    .portal-menu-item.is-active .portal-menu-label,
-    .portal-menu-item.is-active .portal-icon,
-    .portal-menu-item.is-active span {
-      color: var(--portal-nav-active-text, #FFFFFF) !important;
-      fill: var(--portal-nav-active-text, #FFFFFF) !important;
+    .portal-dashboard .portal-menu-item.is-active .portal-menu-label,
+    .portal-dashboard .portal-menu-item.is-active .portal-icon,
+    .portal-dashboard .portal-menu-item.is-active span:not(.portal-badge) {
+      color: var(--portal-nav-active-text);
+      fill: var(--portal-nav-active-text);
     }
     .portal-menu-label {
       gap: 6px;
@@ -1490,6 +1753,69 @@ ${googleFontLink}
     .portal-badge {
       font-size: 11px;
       padding: 2px 8px;
+    }
+
+    /* Mobile Toggle (Accordion Dropdown) Mode */
+    .portal-dashboard .portal-sidebar[data-mobile-style="toggle"] {
+      padding: 0;
+      background: var(--portal-sidebar);
+      border: 1px solid var(--portal-nav-border);
+      border-radius: var(--portal-radius-lg);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+    }
+    .portal-dashboard .portal-sidebar[data-mobile-style="toggle"] .portal-mobile-toggle-btn {
+      display: flex !important;
+      width: 100%;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 13px 16px;
+      background: var(--portal-nav-header-bg);
+      border: none;
+      color: var(--portal-nav-customer-name);
+      font-size: var(--portal-menu-size);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .portal-dashboard .portal-sidebar[data-mobile-style="toggle"] .portal-mobile-toggle-chevron {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.05);
+      font-size: 13px;
+      transition: transform 0.2s ease;
+    }
+    .portal-dashboard .portal-sidebar[data-mobile-style="toggle"].is-mobile-open .portal-mobile-toggle-chevron {
+      transform: rotate(180deg);
+    }
+    .portal-dashboard .portal-sidebar[data-mobile-style="toggle"] .portal-nav-scroll-wrapper {
+      display: none;
+      border-top: 1px solid var(--portal-nav-border);
+      background: var(--portal-sidebar);
+      padding: 8px;
+    }
+    .portal-dashboard .portal-sidebar[data-mobile-style="toggle"].is-mobile-open .portal-nav-scroll-wrapper {
+      display: block;
+    }
+    .portal-dashboard .portal-sidebar[data-mobile-style="toggle"] .portal-nav-scroll-track {
+      flex-direction: column;
+      align-items: stretch;
+      overflow-x: visible;
+      white-space: normal;
+      gap: 4px;
+      padding: 0;
+    }
+    .portal-dashboard .portal-sidebar[data-mobile-style="toggle"] .portal-menu-item {
+      width: 100%;
+      justify-content: space-between;
+      border-radius: var(--portal-radius-sm);
+      border: none;
+      background: transparent;
+      box-shadow: none;
+      padding: 11px 14px;
     }
 
     /* Mobile Footer Actions (Concierge & Logout) */
@@ -1576,7 +1902,7 @@ ${googleFontLink}
   }
 
   /* Main Display Panel */
-  .portal-panel {
+  .portal-dashboard .portal-panel {
     background: var(--portal-card-bg);
     border: 1px solid var(--portal-border);
     border-radius: var(--portal-radius-lg);
@@ -1585,36 +1911,61 @@ ${googleFontLink}
     box-shadow: var(--portal-shadow);
   }
   @media (max-width: 860px) {
-    .portal-panel { min-height: auto; }
+    .portal-dashboard .portal-panel { min-height: auto; }
   }
   @media (max-width: 640px) {
-    .portal-panel { padding: 24px 18px; min-height: auto; }
+    .portal-dashboard .portal-panel { padding: 24px 18px; min-height: auto; }
   }
 
-  .portal-panel-header {
+  .portal-dashboard .portal-panel-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 16px;
     margin-bottom: 8px;
   }
-  .portal-pane-title {
+  .portal-dashboard .portal-panel-header > div:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .portal-dashboard .portal-panel-header > .portal-button,
+  .portal-dashboard .portal-panel-header > .portal-button-secondary,
+  .portal-dashboard .portal-panel-header > button,
+  .portal-dashboard .portal-panel-header > a {
+    flex: 0 0 auto;
+    width: auto;
+    white-space: nowrap;
+    margin-left: auto;
+  }
+  @media (max-width: 560px) {
+    .portal-dashboard .portal-panel-header {
+      flex-wrap: wrap;
+    }
+    .portal-dashboard .portal-panel-header > .portal-button,
+    .portal-dashboard .portal-panel-header > .portal-button-secondary,
+    .portal-dashboard .portal-panel-header > button,
+    .portal-dashboard .portal-panel-header > a {
+      margin-left: 0;
+    }
+  }
+  .portal-dashboard .portal-pane-title {
     font-family: var(--portal-heading-font);
-    font-size: 30px;
+    font-size: var(--portal-heading-size);
     font-weight: 400;
-    color: var(--portal-text);
+    color: var(--portal-heading);
     margin: 0;
     line-height: 1.2;
     letter-spacing: 0.02em;
   }
-  .portal-pane-subtitle {
-    color: var(--portal-text-muted);
-    font-size: 15px;
+  .portal-dashboard .portal-pane-subtitle {
+    color: var(--portal-text);
+    opacity: 0.8;
+    font-size: var(--portal-body-size);
     margin: 4px 0 0;
-    font-family: var(--portal-font-modern);
+    font-family: var(--portal-font-family);
   }
-  .portal-divider {
+  .portal-dashboard .portal-divider {
     border: 0;
     border-bottom: 1px solid var(--portal-border);
     background: transparent;
@@ -1623,100 +1974,111 @@ ${googleFontLink}
   }
 
   /* Metric Stat Cards Grid */
-  .portal-metrics-grid {
+  .portal-dashboard .portal-metrics-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
     gap: 16px;
     margin-bottom: 28px;
   }
-  .portal-metric-card {
-    background: #FAF7F2;
-    border: 1px solid var(--portal-gold-border);
+  .portal-dashboard .portal-metric-card {
+    background: var(--portal-foreground);
+    border: 1px solid var(--portal-border);
     border-radius: var(--portal-radius);
     padding: 18px 20px;
     min-height: 112px;
     position: relative;
     overflow: hidden;
+    color: var(--portal-foreground-text);
     transition: transform 0.2s ease, box-shadow 0.2s ease;
   }
   @media (max-width: 640px) {
-    .portal-metric-card { min-height: auto; }
+    .portal-dashboard .portal-metric-card { min-height: auto; }
   }
-  .portal-metric-card:hover {
+  .portal-dashboard .portal-metric-card:hover {
     transform: translateY(-2px);
     box-shadow: var(--portal-shadow);
   }
-  .portal-metric-label {
+  .portal-dashboard .portal-metric-label {
     font-size: 12px;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.1em;
-    color: var(--portal-gold-dark);
+    color: var(--portal-label);
     margin-bottom: 6px;
-    font-family: var(--portal-font-modern);
+    font-family: var(--portal-font-family);
   }
-  .portal-metric-val {
+  .portal-dashboard .portal-metric-val {
     font-family: var(--portal-heading-font);
     font-size: 30px;
     font-weight: 400;
-    color: var(--portal-text);
+    color: var(--portal-foreground-text);
     line-height: 1.15;
   }
-  .portal-metric-sub {
+  .portal-dashboard .portal-metric-sub {
     font-size: 12px;
     color: var(--portal-text-muted);
     margin-top: 4px;
   }
 
   /* Folio Profile Fields */
-  .portal-fields {
+  .portal-dashboard .portal-fields {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 20px;
   }
   @media (max-width: 600px) {
-    .portal-fields { grid-template-columns: 1fr; }
+    .portal-dashboard .portal-fields { grid-template-columns: 1fr; }
   }
-  .portal-field-box {
-    background: #FAF7F2;
+  .portal-dashboard .portal-field-box {
+    background: var(--portal-foreground);
     border: 1px solid var(--portal-border);
     border-radius: var(--portal-radius-sm);
     padding: 16px 18px;
+    min-height: 78px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
     transition: border-color 0.15s ease;
   }
-  .portal-field-box label {
+  .portal-dashboard .portal-field-box label {
     display: block;
     font-size: 12px;
     font-weight: 600;
+    line-height: 1.35;
+    min-height: 16px;
     text-transform: uppercase;
     letter-spacing: 0.1em;
-    color: #78716C;
-    margin-bottom: 5px;
+    color: var(--portal-label);
+    margin: 0 0 5px 0;
+    padding: 0;
   }
-  .portal-field-val {
-    font-size: 16px;
+  .portal-dashboard .portal-field-val {
+    font-size: var(--portal-body-size);
     font-weight: 500;
-    color: var(--portal-text);
+    line-height: 1.4;
+    min-height: 22px;
+    color: var(--portal-foreground-text);
     word-break: break-word;
-    font-family: var(--portal-font-modern);
+    font-family: var(--portal-font-family);
   }
   .portal-span-2 { grid-column: 1 / -1; }
 
-  /* Luxury Order Folio Cards */
-  .portal-order-card {
+  /* Order Folio Cards */
+  .portal-dashboard .portal-order-card {
     border: 1px solid var(--portal-border);
     border-radius: var(--portal-radius);
     padding: 22px 24px;
-    background: #FFFFFF;
+    background: var(--portal-foreground);
+    color: var(--portal-foreground-text);
     margin-bottom: 20px;
     box-shadow: var(--portal-shadow-sm);
     transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   }
-  .portal-order-card:hover {
-    border-color: var(--portal-gold);
+  .portal-dashboard .portal-order-card:hover {
+    border-color: var(--portal-primary);
     box-shadow: var(--portal-shadow);
   }
-  .portal-order-header {
+  .portal-dashboard .portal-order-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -1724,14 +2086,14 @@ ${googleFontLink}
     gap: 12px;
     margin-bottom: 10px;
   }
-  .portal-order-name {
+  .portal-dashboard .portal-order-name {
     font-family: var(--portal-heading-font);
     font-size: 22px;
     font-weight: 400;
-    color: var(--portal-text);
+    color: var(--portal-heading);
     letter-spacing: 0.02em;
   }
-  .portal-order-meta {
+  .portal-dashboard .portal-order-meta {
     font-size: 14px;
     color: var(--portal-text-muted);
     display: flex;
@@ -1739,7 +2101,7 @@ ${googleFontLink}
     gap: 16px;
     flex-wrap: wrap;
   }
-  .portal-order-price {
+  .portal-dashboard .portal-order-price {
     font-family: var(--portal-heading-font);
     font-size: 22px;
     font-weight: 400;
@@ -1920,6 +2282,456 @@ ${googleFontLink}
     align-items: baseline;
   }
 
+  /* In-App Shopify-Default Style Courier Tracking & Order Status Screen */
+  .portal-order-track-detail {
+    margin-top: 8px;
+    display: none;
+  }
+  .portal-order-track-detail.is-active {
+    display: block !important;
+    animation: portalTabFade 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+  .portal-track-topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .portal-track-hero-card {
+    background: #FFFFFF;
+    border: 1px solid var(--portal-border);
+    border-radius: var(--portal-radius);
+    padding: 20px 24px;
+    margin-bottom: 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    box-shadow: var(--portal-shadow-sm);
+  }
+  .portal-track-hero-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .portal-track-check-badge {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: var(--portal-primary-light, rgba(53, 94, 89, 0.1));
+    border: 2px solid var(--portal-primary);
+    color: var(--portal-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .portal-track-check-badge.is-delivered {
+    background: #ECFDF5;
+    border-color: #10B981;
+    color: #059669;
+  }
+  .portal-track-check-badge.is-cancelled {
+    background: #FEF2F2;
+    border-color: #EF4444;
+    color: #DC2626;
+  }
+  .portal-track-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 860px) {
+    .portal-track-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .portal-track-col {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    min-width: 0;
+  }
+  .portal-track-card {
+    background: #FFFFFF;
+    border: 1px solid var(--portal-border);
+    border-radius: var(--portal-radius);
+    padding: 22px 24px;
+    box-shadow: var(--portal-shadow-sm);
+  }
+  @media (max-width: 640px) {
+    .portal-track-card,
+    .portal-track-hero-card {
+      padding: 16px;
+    }
+  }
+  .portal-track-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .portal-track-card-title {
+    font-family: var(--portal-heading-font);
+    font-size: 21px;
+    font-weight: 400;
+    color: var(--portal-text);
+    margin: 0;
+    line-height: 1.25;
+  }
+  .portal-track-status-sub {
+    font-size: 13.5px;
+    color: var(--portal-text-muted);
+    margin: 4px 0 0;
+    line-height: 1.5;
+  }
+  /* 4-Step Shopify Default Progress Stepper */
+  .portal-track-stepper {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    position: relative;
+    margin: 22px 0 6px;
+  }
+  .portal-track-step {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    z-index: 1;
+  }
+  .portal-track-step::before,
+  .portal-track-step::after {
+    content: "";
+    position: absolute;
+    top: 15px;
+    height: 3px;
+    width: 50%;
+    background: #E2E8F0;
+    z-index: -1;
+    transition: background 0.25s ease;
+  }
+  .portal-track-step::before {
+    left: 0;
+  }
+  .portal-track-step::after {
+    right: 0;
+  }
+  .portal-track-step:first-child::before,
+  .portal-track-step:last-child::after {
+    display: none;
+  }
+  .portal-track-step.is-done::before,
+  .portal-track-step.is-done::after,
+  .portal-track-step.is-current::before {
+    background: var(--portal-primary);
+  }
+  .portal-track-step-dot {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    border: 2px solid #CBD5E1;
+    color: #94A3B8;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    margin-bottom: 8px;
+    transition: all 0.25s ease;
+  }
+  .portal-track-step.is-done .portal-track-step-dot {
+    background: var(--portal-primary);
+    border-color: var(--portal-primary);
+    color: #FFFFFF;
+  }
+  .portal-track-step.is-current .portal-track-step-dot {
+    background: var(--portal-primary);
+    border-color: var(--portal-primary);
+    color: #FFFFFF;
+    box-shadow: 0 0 0 5px rgba(53, 94, 89, 0.18);
+  }
+  .portal-track-step-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #64748B;
+    line-height: 1.25;
+  }
+  .portal-track-step.is-done .portal-track-step-label,
+  .portal-track-step.is-current .portal-track-step-label {
+    color: var(--portal-text);
+  }
+  .portal-track-step-date {
+    font-size: 11px;
+    color: var(--portal-text-muted);
+    margin-top: 2px;
+  }
+  @media (max-width: 520px) {
+    .portal-track-stepper {
+      grid-template-columns: 1fr;
+      gap: 0;
+      margin: 16px 0 4px;
+    }
+    .portal-track-step {
+      flex-direction: row;
+      align-items: flex-start;
+      text-align: left;
+      gap: 12px;
+      padding-bottom: 16px;
+    }
+    .portal-track-step:last-child {
+      padding-bottom: 0;
+    }
+    .portal-track-step::before {
+      display: none !important;
+    }
+    .portal-track-step::after {
+      top: 32px;
+      left: 14px;
+      right: auto;
+      width: 3px;
+      height: calc(100% - 28px);
+    }
+    .portal-track-step-dot {
+      margin-bottom: 0;
+      flex-shrink: 0;
+    }
+  }
+  /* Carrier & Shipment Info Box */
+  .portal-track-shipment-box {
+    background: #FAF7F2;
+    border: 1px solid var(--portal-border);
+    border-radius: var(--portal-radius-sm);
+    padding: 16px 18px;
+    margin-bottom: 14px;
+  }
+  .portal-track-shipment-box:last-child {
+    margin-bottom: 0;
+  }
+  .portal-track-shipment-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--portal-border);
+  }
+  .portal-track-number-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: #FFFFFF;
+    border: 1px solid var(--portal-border);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--portal-text);
+    word-break: break-all;
+  }
+  .portal-track-copy-btn {
+    background: #F8FAFC;
+    border: 1px solid var(--portal-border);
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--portal-primary);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+  }
+  .portal-track-copy-btn:hover {
+    background: var(--portal-primary);
+    color: #FFFFFF;
+    border-color: var(--portal-primary);
+  }
+  /* Carrier Scan Timeline */
+  .portal-track-timeline {
+    position: relative;
+    margin: 14px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .portal-track-event {
+    position: relative;
+    padding-left: 26px;
+    padding-bottom: 18px;
+  }
+  .portal-track-event:last-child {
+    padding-bottom: 0;
+  }
+  .portal-track-event::before {
+    content: "";
+    position: absolute;
+    left: 5px;
+    top: 6px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #CBD5E1;
+    border: 2px solid #FFFFFF;
+    box-shadow: 0 0 0 1px #CBD5E1;
+    z-index: 1;
+  }
+  .portal-track-event.is-latest::before {
+    background: var(--portal-primary);
+    box-shadow: 0 0 0 3px rgba(53, 94, 89, 0.22);
+  }
+  .portal-track-event::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    top: 19px;
+    bottom: -4px;
+    width: 2px;
+    background: #E2E8F0;
+  }
+  .portal-track-event:last-child::after {
+    display: none;
+  }
+  .portal-track-event-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--portal-text);
+    line-height: 1.35;
+  }
+  .portal-track-event-msg {
+    font-size: 13px;
+    color: #475569;
+    margin-top: 2px;
+    line-height: 1.45;
+  }
+  .portal-track-event-meta {
+    font-size: 12px;
+    color: var(--portal-text-muted);
+    margin-top: 3px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .portal-track-sync-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--portal-text-muted);
+    background: #F8FAFC;
+    border: 1px solid var(--portal-border);
+    border-radius: 999px;
+    padding: 3px 10px;
+  }
+  /* Order Details 2x2 Grid (Shopify Default Style) */
+  .portal-track-details-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px 20px;
+  }
+  @media (max-width: 560px) {
+    .portal-track-details-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .portal-track-detail-label {
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--portal-gold-dark);
+    margin-bottom: 5px;
+  }
+  .portal-track-detail-val {
+    font-size: 13.5px;
+    color: var(--portal-text);
+    line-height: 1.55;
+    word-break: break-word;
+  }
+  /* Order Summary Sidebar with Shopify-style Thumbnail + Qty Badge */
+  .portal-track-summary-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--portal-border-light);
+  }
+  .portal-track-summary-item:last-of-type {
+    border-bottom: none;
+  }
+  .portal-track-thumb-wrap {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    border-radius: 8px;
+    border: 1px solid var(--portal-border);
+    background: #FAF7F2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .portal-track-thumb-wrap img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 7px;
+  }
+  .portal-track-qty-badge {
+    position: absolute;
+    top: -7px;
+    right: -7px;
+    min-width: 21px;
+    height: 21px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--portal-primary);
+    color: #FFFFFF;
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.18);
+  }
+  .portal-track-summary-totals {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--portal-border);
+  }
+  .portal-track-summary-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13.5px;
+    color: var(--portal-text-muted);
+    margin-bottom: 7px;
+  }
+  .portal-track-summary-grand {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--portal-gold-border);
+    font-weight: 700;
+    color: var(--portal-text);
+  }
+
   @media print {
     @page {
       size: portrait;
@@ -1948,6 +2760,7 @@ ${googleFontLink}
     .portal-panel-header,
     .portal-divider,
     .portal-order-card,
+    .portal-order-track-detail,
     .portal-invoice-nav-bar,
     .portal-btn-sm,
     .portal-button,
@@ -2063,14 +2876,14 @@ ${googleFontLink}
     }
   }
 
-  /* Luxury Buttons */
-  .portal-button {
+  /* Buttons */
+  .portal-dashboard .portal-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 8px;
-    background: var(--portal-primary);
-    color: #FFFFFF !important;
+    background: var(--portal-btn-bg);
+    color: var(--portal-btn-text);
     text-decoration: none;
     padding: 12px 24px;
     border-radius: var(--portal-radius-sm);
@@ -2080,21 +2893,22 @@ ${googleFontLink}
     letter-spacing: 0.03em;
     border: none;
     cursor: pointer;
-    box-shadow: 0 4px 12px rgba(53, 94, 89, 0.2);
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
     transition: all 0.2s ease;
   }
-  .portal-button:hover {
-    background: var(--portal-primary-dark);
+  .portal-dashboard .portal-button:hover {
+    background: var(--portal-btn-hover);
+    color: var(--portal-btn-text);
     transform: translateY(-1px);
-    box-shadow: 0 6px 16px rgba(53, 94, 89, 0.3);
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.2);
   }
-  .portal-button-secondary {
+  .portal-dashboard .portal-button-secondary {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    background: #FFFFFF;
-    color: var(--portal-text) !important;
+    background: var(--portal-secondary-bg);
+    color: var(--portal-secondary-text);
     text-decoration: none;
     padding: 10px 20px;
     border-radius: var(--portal-radius-sm);
@@ -2105,71 +2919,127 @@ ${googleFontLink}
     cursor: pointer;
     transition: all 0.15s ease;
   }
-  .portal-button-secondary:hover {
-    background: #FAF7F2;
-    border-color: var(--portal-gold);
-    color: var(--portal-primary) !important;
+  .portal-dashboard .portal-button-secondary:hover {
+    background: var(--portal-foreground);
+    border-color: var(--portal-primary);
+    color: var(--portal-primary);
   }
-  .portal-btn-sm {
+  .portal-dashboard .portal-btn-sm {
     display: inline-flex;
     align-items: center;
     gap: 5px;
     padding: 6px 12px;
     font-size: 13px;
-    border-radius: 6px;
+    border-radius: var(--portal-radius-sm);
     border: 1px solid var(--portal-border);
-    background: #FFFFFF;
-    color: var(--portal-text);
+    background: var(--portal-secondary-bg);
+    color: var(--portal-secondary-text);
     cursor: pointer;
     text-decoration: none;
     font-weight: 500;
     transition: all 0.15s;
   }
-  .portal-btn-sm:hover {
-    background: #FAF7F2;
-    border-color: var(--portal-gold);
+  .portal-dashboard .portal-btn-sm:hover {
+    background: var(--portal-foreground);
+    border-color: var(--portal-primary);
   }
-  .portal-btn-danger {
+  .portal-dashboard .portal-btn-danger {
     color: #DC2626 !important;
     border-color: #FECACA !important;
   }
-  .portal-btn-danger:hover {
+  .portal-dashboard .portal-btn-danger:hover {
     background: #FEF2F2 !important;
   }
 
   /* Form Grid & Inputs */
-  .portal-form-grid {
+  .portal-dashboard .portal-form-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 16px;
+    align-items: stretch;
   }
   @media (max-width: 600px) {
-    .portal-form-grid { grid-template-columns: 1fr; }
+    .portal-dashboard .portal-form-grid { grid-template-columns: 1fr; }
   }
-  .portal-form-group {
+  .portal-dashboard .portal-form-group {
     display: flex;
     flex-direction: column;
     gap: 6px;
+    min-width: 0;
   }
-  .portal-form-group label {
+  .portal-dashboard .portal-form-group > label:not(.portal-checkbox-label) {
+    display: flex;
+    align-items: flex-end;
+    flex: 1 0 auto;
+    margin: 0;
+    padding: 0;
+    min-height: 18px;
     font-size: 12px;
     font-weight: 600;
+    line-height: 1.35;
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: #57534E;
+    color: var(--portal-label);
   }
-  .portal-input {
+  .portal-dashboard .portal-form-group label.portal-checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.4;
+    text-transform: none;
+    letter-spacing: normal;
+    color: var(--portal-foreground-text);
+  }
+  .portal-dashboard .portal-form-group label.portal-checkbox-label input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    min-height: 16px;
+    margin: 0;
+    flex-shrink: 0;
+    accent-color: var(--portal-primary);
+    cursor: pointer;
+  }
+  .portal-dashboard .portal-input,
+  .portal-dashboard input.portal-input,
+  .portal-dashboard select.portal-input {
+    box-sizing: border-box;
     width: 100%;
-    padding: 12px 15px;
+    height: var(--portal-input-height, 46px);
+    min-height: var(--portal-input-height, 46px);
+    max-height: var(--portal-input-height, 46px);
+    margin: 0;
+    padding: 0 15px;
     border: 1px solid var(--portal-border);
     border-radius: var(--portal-radius-sm);
     font-size: 15px;
     line-height: 1.4;
-    background: #FFFFFF;
-    color: var(--portal-text);
+    vertical-align: middle;
+    background-color: var(--portal-input-bg);
+    color: var(--portal-foreground-text);
+    -webkit-appearance: none;
+    appearance: none;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
-  .portal-input:focus {
+  .portal-dashboard textarea.portal-input {
+    height: auto;
+    min-height: calc(var(--portal-input-height, 46px) * 2);
+    max-height: none;
+    padding: 12px 15px;
+  }
+  .portal-dashboard select.portal-input {
+    padding: 0 36px 0 15px;
+    background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='12'%20height='12'%20viewBox='0%200%2012%2012'%20fill='none'%3E%3Cpath%20d='M2.5%204.5L6%208L9.5%204.5'%20stroke='%2364748B'%20stroke-width='1.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    background-size: 12px 12px;
+    cursor: pointer;
+  }
+  .portal-dashboard .portal-input:focus {
     outline: none;
     border-color: var(--portal-primary);
     box-shadow: 0 0 0 3px rgba(53, 94, 89, 0.12);
@@ -2185,20 +3055,22 @@ ${googleFontLink}
     margin-top: 24px;
   }
 
-  .portal-phone-group {
+  .portal-dashboard .portal-phone-group {
     display: flex;
-    align-items: stretch;
+    align-items: center;
     gap: 10px;
     width: 100%;
   }
-  .portal-country-code-select {
+  .portal-dashboard .portal-phone-group .portal-country-code-select {
     width: 138px;
     min-width: 120px;
-    flex: 0 0 auto;
-    padding-right: 10px;
+    flex: 0 0 138px;
+    padding: 0 30px 0 12px;
+    background-position: right 10px center;
     cursor: pointer;
   }
-  .portal-phone-input {
+  .portal-dashboard .portal-phone-group .portal-phone-input {
+    width: auto;
     flex: 1 1 auto;
     min-width: 0;
   }
@@ -2275,11 +3147,9 @@ ${googleFontLink}
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
   }
-
-  /* Custom Typography & Global Custom CSS (Configured via App) */
-  ${(config as any).customCss || ""}
 </style>
 
+<div class="portal-page-outer">
 <section class="portal-dashboard">
   <!-- Customer Portal Hero Banner -->
   <div class="portal-hero-banner">
@@ -2323,7 +3193,14 @@ ${googleFontLink}
 
   <div class="portal-layout">
     <!-- Left Navigation Sidebar -->
-    <aside class="portal-sidebar">
+    <aside class="portal-sidebar" id="portal-sidebar-nav" data-mobile-style="${mobileNavStyle}">
+      <button type="button" class="portal-mobile-toggle-btn" id="portal-mobile-toggle-btn" style="display:none;" aria-expanded="false" onclick="var sb=document.getElementById('portal-sidebar-nav'); if(sb){ var open=sb.classList.toggle('is-mobile-open'); this.setAttribute('aria-expanded', open ? 'true' : 'false'); }">
+        <span style="display:inline-flex; align-items:center; gap:8px;">
+          <span id="portal-mobile-toggle-icon">${activeMenuIcon}</span>
+          <span id="portal-mobile-toggle-label">${activeMenuLabel}</span>
+        </span>
+        <span class="portal-mobile-toggle-chevron">▾</span>
+      </button>
       {% if customer %}
         <div class="portal-sidebar-profile">
           <div class="portal-avatar-circle" style="width:40px; height:40px; font-size:17px;">
@@ -2401,6 +3278,11 @@ ${googleFontLink}
     </main>
   </div>
 </section>
+</div>
+
+${scopedCustomCss ? `<style id="portal-custom-css">
+${scopedCustomCss}
+</style>` : ""}
 
 <script>
   (function() {
@@ -2532,9 +3414,11 @@ ${googleFontLink}
     initPortalPhoneFields();
     document.addEventListener("DOMContentLoaded", initPortalPhoneFields);
 
-    // Expose invoice handlers immediately upon script execution
+    // Expose invoice & tracking handlers immediately upon script execution
     window.openOrderInvoice = openOrderInvoice;
     window.closeOrderInvoice = closeOrderInvoice;
+    window.openOrderTracking = openOrderTracking;
+    window.closeOrderTracking = closeOrderTracking;
     window.printOrderInvoiceDoc = printOrderInvoiceDoc;
 
     // ─── INSTANT ZERO-RELOAD SPA TAB SWITCHER ───
@@ -2584,6 +3468,23 @@ ${googleFontLink}
           if (tabAttr === "circle" || tabAttr.indexOf("vip") !== -1) tabAttr = "vip-rewards";
           if (tabAttr === normTab) {
             link.classList.add("is-active");
+            var tIcon = document.getElementById("portal-mobile-toggle-icon");
+            var tLabel = document.getElementById("portal-mobile-toggle-label");
+            var iconSpan = link.querySelector(".portal-icon");
+            if (tIcon && iconSpan) tIcon.textContent = iconSpan.textContent;
+            if (tLabel) {
+              var lblClone = link.querySelector(".portal-menu-label");
+              if (lblClone) {
+                var cleanTxt = (lblClone.textContent || "").replace(iconSpan ? iconSpan.textContent : "", "").trim();
+                if (cleanTxt) tLabel.textContent = cleanTxt;
+              }
+            }
+            var sbNav = document.getElementById("portal-sidebar-nav");
+            if (sbNav && sbNav.classList.contains("is-mobile-open")) {
+              sbNav.classList.remove("is-mobile-open");
+              var tBtn = document.getElementById("portal-mobile-toggle-btn");
+              if (tBtn) tBtn.setAttribute("aria-expanded", "false");
+            }
             try {
               link.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
             } catch(e) {}
@@ -2598,7 +3499,7 @@ ${googleFontLink}
         try {
           var currentUrl = new URL(window.location.href);
           currentUrl.searchParams.set("tab", normTab);
-          if (normTab !== "orders" && window.location.hash.indexOf("#invoice-") === 0) {
+          if (normTab !== "orders" && (window.location.hash.indexOf("#invoice-") === 0 || window.location.hash.indexOf("#track-") === 0)) {
             currentUrl.hash = "";
           }
           window.history.pushState({ portalTab: normTab }, "", currentUrl.toString());
@@ -2688,40 +3589,168 @@ ${googleFontLink}
         switchPortalTab(initTab, false);
       }
     } catch(e) {}
-    // 0. Auto-Inherit Storefront Theme Colors (MOD-16) with Strict White/Invalid Protection
+    // 0. Live Storefront Theme Palette Detection & Inheritance Sync
     try {
-      var cachedTokens = sessionStorage.getItem("portal_theme_tokens");
-      if (cachedTokens) {
-        var tokens = JSON.parse(cachedTokens);
-        var r = document.documentElement;
+      sessionStorage.removeItem("portal_theme_tokens");
+      var isInheritingTheme = ${isInheritingTheme ? "true" : "false"};
+      var savedLiveSig = ${JSON.stringify(savedLiveSig)};
 
-        function isValidColor(c) {
-          if (!c) return false;
-          var s = String(c).trim().toLowerCase();
-          if (s === "#fff" || s === "#ffffff" || s === "white" || s === "transparent" || s === "inherit" || s === "initial") return false;
-          if (s.indexOf("255, 255, 255") !== -1 || s.indexOf("255,255,255") !== -1) return false;
-          return true;
+      function toHexColor(raw) {
+        if (!raw) return "";
+        var s = String(raw).trim();
+        if (!s || s === "transparent" || s === "inherit" || s === "initial" || s === "none") return "";
+        if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toUpperCase();
+        if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+          return ("#" + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toUpperCase();
+        }
+        var m = s.match(/^(?:rgba?\\(\\s*)?(\\d{1,3})\\s*[,\\s]\\s*(\\d{1,3})\\s*[,\\s]\\s*(\\d{1,3})(?:\\s*[,/]\\s*([\\d.]+))?/i);
+        if (m) {
+          if (m[4] !== undefined && parseFloat(m[4]) === 0) return "";
+          var h = function(n) { return Math.max(0, Math.min(255, parseInt(n, 10))).toString(16).padStart(2, "0"); };
+          return ("#" + h(m[1]) + h(m[2]) + h(m[3])).toUpperCase();
+        }
+        return "";
+      }
+
+      function hexToRgbArr(hex) {
+        var c = toHexColor(hex);
+        if (!c) return null;
+        return [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
+      }
+
+      function blendColors(hexA, hexB, w) {
+        var a = hexToRgbArr(hexA);
+        var b = hexToRgbArr(hexB);
+        if (!a || !b) return hexA;
+        var h = function(v) { return Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0"); };
+        return ("#" + h(a[0]*(1-w)+b[0]*w) + h(a[1]*(1-w)+b[1]*w) + h(a[2]*(1-w)+b[2]*w)).toUpperCase();
+      }
+
+      function contrastText(bgHex) {
+        var rgb = hexToRgbArr(bgHex);
+        if (!rgb) return "#FFFFFF";
+        var lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+        return lum > 0.62 ? "#121212" : "#FFFFFF";
+      }
+
+      var csRoot = window.getComputedStyle(document.documentElement);
+      var csBody = document.body ? window.getComputedStyle(document.body) : csRoot;
+      var readThemeVar = function(names) {
+        for (var i = 0; i < names.length; i++) {
+          var v = (csRoot.getPropertyValue(names[i]) || csBody.getPropertyValue(names[i]) || "").trim();
+          var hex = toHexColor(v);
+          if (hex) return hex;
+        }
+        return "";
+      };
+
+      var tBg = readThemeVar(["--color-background", "--color-base-background-1", "--color-bg"]) || toHexColor(csBody.backgroundColor) || "#FFFFFF";
+      var tSurface = readThemeVar(["--color-base-background-2", "--color-background-secondary"]);
+      var tText = readThemeVar(["--color-foreground", "--color-base-text", "--color-text"]) || toHexColor(csBody.color) || contrastText(tBg);
+      var tPrimary = readThemeVar(["--color-button", "--color-base-accent-1", "--color-primary", "--color-accent"]) || tText;
+      var tPrimaryText = readThemeVar(["--color-button-text", "--color-base-solid-button-labels", "--color-primary-text"]) || contrastText(tPrimary);
+      var tSecondary = readThemeVar(["--color-secondary-button", "--color-base-accent-2"]);
+      var tSecondaryText = readThemeVar(["--color-secondary-button-text", "--color-base-outline-button-labels"]);
+
+      if (tBg || tText || tPrimary) {
+        var liveSig = tBg + "|" + tText + "|" + tPrimary + "|" + tPrimaryText;
+
+        // If tenant is inheriting store theme colors, apply live computed theme colors via a <style>
+        // inserted BEFORE #portal-custom-css (never inline styles) so merchant Custom CSS always wins.
+        if (isInheritingTheme) {
+          var bgRgb = hexToRgbArr(tBg) || [255, 255, 255];
+          var isDark = (0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2]) / 255 < 0.45;
+          var surf = tSurface || (isDark ? blendColors(tBg, "#FFFFFF", 0.06) : blendColors(tBg, tText, 0.03));
+          var card = isDark ? blendColors(tBg, "#FFFFFF", 0.04) : "#FFFFFF";
+          var bord = blendColors(tBg, tText, isDark ? 0.18 : 0.12);
+          var lbl = blendColors(tText, tBg, 0.32);
+          var pHov = blendColors(tPrimary, isDark ? "#FFFFFF" : "#000000", 0.14);
+          var secBg = tSecondary || card;
+          var secTxt = tSecondaryText || contrastText(secBg);
+          var liveThemeStyle = document.getElementById("portal-live-theme-vars");
+          if (!liveThemeStyle) {
+            liveThemeStyle = document.createElement("style");
+            liveThemeStyle.id = "portal-live-theme-vars";
+          }
+          liveThemeStyle.textContent =
+            ":root, .portal-page-outer {" +
+            "--portal-container-bg:" + tBg + ";" +
+            "--portal-card-bg:" + card + ";" +
+            "--portal-bg:" + card + ";" +
+            "--portal-half-container-bg:" + card + ";" +
+            "--portal-foreground:" + surf + ";" +
+            "--portal-foreground-text:" + tText + ";" +
+            "--portal-primary:" + tPrimary + ";" +
+            "--portal-primary-dark:" + pHov + ";" +
+            "--portal-btn-bg:" + tPrimary + ";" +
+            "--portal-btn-text:" + tPrimaryText + ";" +
+            "--portal-btn-hover:" + pHov + ";" +
+            "--portal-secondary:" + secBg + ";" +
+            "--portal-secondary-bg:" + secBg + ";" +
+            "--portal-secondary-text:" + secTxt + ";" +
+            "--portal-text:" + blendColors(tText, tBg, 0.18) + ";" +
+            "--portal-heading:" + tText + ";" +
+            "--portal-label:" + lbl + ";" +
+            "--portal-input-bg:" + card + ";" +
+            "--portal-border:" + bord + ";" +
+            "--portal-border-light:" + bord + ";" +
+            "--portal-gold-border:" + bord + ";" +
+            "--portal-gold-dark:" + lbl + ";" +
+            "--portal-nav-border:" + bord + ";" +
+            "--portal-nav-customer-name:" + tText + ";" +
+            "--portal-nav-header-bg:" + surf + ";" +
+            "--portal-sidebar:" + surf + ";" +
+            "--portal-nav-item-text:" + tText + ";" +
+            "--portal-nav-active-bg:" + tPrimary + ";" +
+            "--portal-nav-active-text:" + tPrimaryText + ";" +
+            "--portal-nav-hover-bg:" + blendColors(surf, tPrimary, 0.1) + ";" +
+            "--portal-nav-hover-text:" + tPrimary + ";" +
+            "}";
+          var customCssNode = document.getElementById("portal-custom-css");
+          if (customCssNode && customCssNode.parentNode) {
+            customCssNode.parentNode.insertBefore(liveThemeStyle, customCssNode);
+          } else if (document.body) {
+            document.body.appendChild(liveThemeStyle);
+          } else if (document.head) {
+            document.head.appendChild(liveThemeStyle);
+          }
         }
 
-        if (tokens.primary && isValidColor(tokens.primary)) {
-          var p = tokens.primary;
-          if (/^\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+$/.test(p)) p = "rgb(" + p + ")";
-          r.style.setProperty("--portal-primary", p);
-          r.style.setProperty("--portal-nav-active-bg", p);
-        } else {
-          sessionStorage.removeItem("portal_theme_tokens");
-        }
+        // Always keep merchant Custom CSS at the very end of document.body so it beats theme & embed stylesheets
+        try {
+          var moveCustomCssLast = function() {
+            var cNode = document.getElementById("portal-custom-css");
+            if (cNode && document.body && document.body.lastElementChild !== cNode) {
+              document.body.appendChild(cNode);
+            }
+          };
+          moveCustomCssLast();
+          if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", moveCustomCssLast);
+          }
+          setTimeout(moveCustomCssLast, 150);
+        } catch(cssOrderErr) {}
 
-        if (tokens.background && isValidColor(tokens.background)) {
-          var bg = tokens.background;
-          if (/^\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+$/.test(bg)) bg = "rgb(" + bg + ")";
-          r.style.setProperty("--portal-bg", bg);
-        }
-
-        if (tokens.text && isValidColor(tokens.text)) {
-          var txt = tokens.text;
-          if (/^\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+$/.test(txt)) txt = "rgb(" + txt + ")";
-          r.style.setProperty("--portal-text", txt);
+        // Sync live rendered Shopify theme palette to app backend once per session when changed
+        var syncKey = "portal_theme_synced_" + liveSig;
+        if (liveSig !== savedLiveSig && !sessionStorage.getItem(syncKey)) {
+          sessionStorage.setItem(syncKey, "1");
+          var fd = new FormData();
+          fd.append("action_type", "sync_theme_palette");
+          if (tBg) fd.append("background", tBg);
+          if (tSurface) fd.append("surface_bg", tSurface);
+          if (tText) fd.append("text", tText);
+          if (tPrimary) fd.append("primary", tPrimary);
+          if (tPrimaryText) fd.append("primary_text", tPrimaryText);
+          if (tSecondary) fd.append("secondary", tSecondary);
+          if (tSecondaryText) fd.append("secondary_text", tSecondaryText);
+          var syncPath = window.location.pathname + window.location.search;
+          fetch(syncPath, {
+            method: "POST",
+            body: fd,
+            credentials: "same-origin",
+            headers: { Accept: "application/json", "X-Requested-With": "XMLHttpRequest" }
+          }).catch(function() {});
         }
       }
     } catch(e) {}
@@ -3017,7 +4046,7 @@ ${googleFontLink}
       return num.toLocaleString(locale, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
     }
 
-    document.querySelectorAll(".portal-order-total-price, .portal-line-price, .portal-total-spent-val").forEach(function(el) {
+    document.querySelectorAll(".portal-order-total-price, .portal-line-price").forEach(function(el) {
       var curr = el.getAttribute("data-currency");
       var sym = el.getAttribute("data-symbol");
       var rawAmt = el.getAttribute("data-amount");
@@ -3025,44 +4054,6 @@ ${googleFontLink}
         var formattedNum = formatMoneyNumber(rawAmt, curr);
         el.textContent = sym + formattedNum;
       }
-    });
-
-    // Multi-Market Currency Pill Click Handler for Lifetime Investment
-    document.querySelectorAll(".portal-curr-pill").forEach(function(pill) {
-      pill.addEventListener("click", function(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        var card = pill.closest(".portal-metric-card") || document.getElementById("portal-lifetime-card");
-        if (!card) return;
-        card.querySelectorAll(".portal-curr-pill").forEach(function(p) {
-          p.classList.remove("active");
-          p.style.borderColor = "var(--portal-border)";
-          p.style.backgroundColor = "#F8FAFC";
-          p.style.color = "var(--portal-text)";
-        });
-        pill.classList.add("active");
-        pill.style.borderColor = "var(--portal-primary)";
-        pill.style.backgroundColor = "var(--portal-primary)";
-        pill.style.color = "#FFFFFF";
-
-        var amt = pill.getAttribute("data-amount");
-        var curr = pill.getAttribute("data-currency");
-        var sym = pill.getAttribute("data-symbol");
-        var label = pill.getAttribute("data-label") || curr;
-
-        var displayEl = card.querySelector(".portal-total-spent-val");
-        if (displayEl && amt && curr && sym) {
-          var formatted = formatMoneyNumber(amt, curr);
-          displayEl.textContent = sym + formatted;
-          displayEl.setAttribute("data-currency", curr);
-          displayEl.setAttribute("data-symbol", sym);
-          displayEl.setAttribute("data-amount", amt);
-        }
-        var subEl = card.querySelector("#portal-total-spent-sub");
-        if (subEl) {
-          subEl.textContent = "Total spent in " + label;
-        }
-      });
     });
 
     // 6. In-App Invoice Navigation & Print Logic (Robust Sibling & Delegated Architecture)
@@ -3123,6 +4114,10 @@ ${googleFontLink}
             el.style.setProperty("display", "none", "important");
             el.classList.remove("is-active");
           });
+          document.querySelectorAll(".portal-order-track-detail").forEach(function(el) {
+            el.style.setProperty("display", "none", "important");
+            el.classList.remove("is-active");
+          });
           inv.style.setProperty("display", "block", "important");
           inv.classList.add("is-active");
 
@@ -3148,6 +4143,10 @@ ${googleFontLink}
           el.style.setProperty("display", "none", "important");
           el.classList.remove("is-active");
         });
+        document.querySelectorAll(".portal-order-track-detail").forEach(function(el) {
+          el.style.setProperty("display", "none", "important");
+          el.classList.remove("is-active");
+        });
         document.querySelectorAll(".portal-order-card").forEach(function(c) {
           c.style.setProperty("display", "block", "important");
         });
@@ -3158,7 +4157,7 @@ ${googleFontLink}
         window.scrollTo({ top: 0, behavior: "smooth" });
 
         try {
-          var cleanUrl = window.location.pathname + window.location.search.replace(/[?&]invoice=[^&]*/g, "");
+          var cleanUrl = window.location.pathname + window.location.search.replace(/[?&](invoice|track)=[^&]*/g, "");
           history.pushState(null, "", cleanUrl);
         } catch(e){}
       } catch(err) {
@@ -3167,7 +4166,483 @@ ${googleFontLink}
       return false;
     }
 
+    // 6B. In-App Shopify-Default Style Courier Tracking & Live Carrier Scans
+    var portalTrackingCache = {};
+
+    function escTrackHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function isShopifyOrderStatusUrl(url) {
+      if (!url) return true;
+      var u = String(url).toLowerCase();
+      return u.indexOf("/orders/") !== -1 && (u.indexOf("myshopify.com") !== -1 || u.indexOf("shopify.com") !== -1 || u.indexOf("/authenticate") !== -1 || u.indexOf(window.location.hostname.toLowerCase()) !== -1);
+    }
+
+    function formatTrackDateTime(isoStr, includeTime) {
+      if (!isoStr) return "";
+      try {
+        var d = new Date(isoStr);
+        if (isNaN(d.getTime())) return String(isoStr);
+        var opts = { month: "short", day: "numeric", year: "numeric" };
+        if (includeTime) {
+          opts.hour = "numeric";
+          opts.minute = "2-digit";
+        }
+        return d.toLocaleString(undefined, opts);
+      } catch(e) {
+        return String(isoStr);
+      }
+    }
+
+    function mapTrackingStatusInfo(displayStatus, fulfillmentStatus, isCancelled) {
+      var st = String(displayStatus || "").toUpperCase().trim();
+      var fst = String(fulfillmentStatus || "").toUpperCase().trim();
+      if (isCancelled || st === "CANCELED" || st === "CANCELLED") {
+        return { step: 0, badge: "Cancelled", headline: "Your order has been cancelled", sub: "If you have any questions about this cancellation or refund, please reach out to our support team.", pillClass: "unfulfilled", isCancelled: true, isDelivered: false, isPickup: false };
+      }
+      if (st === "PICKED_UP") {
+        return { step: 4, badge: "Picked Up", headline: "Your order has been picked up", sub: "Thank you for collecting your order from our store.", pillClass: "fulfilled", isCancelled: false, isDelivered: true, isPickup: true };
+      }
+      if (st === "READY_FOR_PICKUP") {
+        return { step: 3, badge: "Ready for Pickup", headline: "Your order is ready for pickup", sub: "Please visit the pickup location with your order confirmation.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: true };
+      }
+      if (st === "DELIVERED") {
+        return { step: 4, badge: "Delivered", headline: "Your order has been delivered", sub: "Your package has arrived at the shipping destination.", pillClass: "fulfilled", isCancelled: false, isDelivered: true, isPickup: false };
+      }
+      if (st === "OUT_FOR_DELIVERY") {
+        return { step: 3, badge: "Out for Delivery", headline: "Your order is out for delivery", sub: "Your courier is on the way to deliver your shipment today.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      }
+      if (st === "ATTEMPTED_DELIVERY") {
+        return { step: 3, badge: "Attempted Delivery", headline: "Delivery was attempted", sub: "The carrier attempted delivery. Check the latest scan update below for next steps.", pillClass: "unfulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      }
+      if (st === "DELAYED") {
+        return { step: 2, badge: "Delayed", headline: "Shipment delayed in transit", sub: "The carrier reported a transit delay. Review the latest courier scan details below.", pillClass: "unfulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      }
+      if (st === "FAILURE" || st === "NOT_DELIVERED") {
+        return { step: 2, badge: "Delivery Issue", headline: "Carrier reported a delivery issue", sub: "Please review the courier scan updates below or contact our support team.", pillClass: "unfulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      }
+      if (st === "IN_TRANSIT" || st === "CARRIER_PICKED_UP") {
+        return { step: 2, badge: "In Transit", headline: "Your order is on its way", sub: "Your shipment has been handed to the courier and is moving toward your destination.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      }
+      if (st === "LABEL_PRINTED" || st === "LABEL_PURCHASED" || st === "SUBMITTED" || st === "FULFILLED" || st === "MARKED_AS_FULFILLED" || fst === "FULFILLED") {
+        return { step: 2, badge: st === "LABEL_PRINTED" || st === "LABEL_PURCHASED" ? "Label Created" : "Shipped", headline: "Your order is on its way", sub: "Your shipment has been packed and dispatched. Carrier scan updates will appear here as the package moves.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      }
+      if (fst === "PARTIAL" || fst === "PARTIALLY_FULFILLED") {
+        return { step: 2, badge: "Partially Shipped", headline: "Part of your order is on its way", sub: "Some items have been dispatched while remaining items are being prepared.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      }
+      return { step: 1, badge: "Confirmed", headline: "Your order is confirmed", sub: "We have received your order and are preparing it for dispatch. Tracking details will update once shipped.", pillClass: "unfulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+    }
+
+    function formatEventStatusLabel(status) {
+      var map = {
+        CONFIRMED: "Shipment Confirmed",
+        LABEL_PRINTED: "Shipping Label Created",
+        LABEL_PURCHASED: "Shipping Label Purchased",
+        CARRIER_PICKED_UP: "Picked Up by Carrier",
+        IN_TRANSIT: "In Transit",
+        OUT_FOR_DELIVERY: "Out for Delivery",
+        ATTEMPTED_DELIVERY: "Delivery Attempted",
+        DELAYED: "In Transit — Delayed",
+        DELIVERED: "Delivered",
+        READY_FOR_PICKUP: "Ready for Pickup",
+        PICKED_UP: "Picked Up",
+        FAILURE: "Delivery Exception",
+        NOT_DELIVERED: "Not Delivered",
+        SUBMITTED: "Submitted to Carrier",
+        FULFILLED: "Order Shipped"
+      };
+      var key = String(status || "").toUpperCase().trim();
+      if (map[key]) return map[key];
+      return key ? key.replace(/_/g, " ").toLowerCase().replace(/(^|\\s)\\S/g, function(c) { return c.toUpperCase(); }) : "Shipment Update";
+    }
+
+    function copyPortalTrackingNumber(trackingNum, btn) {
+      if (!trackingNum) return false;
+      function markCopied() {
+        if (!btn) return;
+        var orig = btn.getAttribute("data-orig-label") || btn.textContent;
+        btn.setAttribute("data-orig-label", orig);
+        btn.textContent = "✓ Copied";
+        setTimeout(function() {
+          btn.textContent = orig;
+        }, 1800);
+      }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(trackingNum).then(markCopied).catch(function() {
+            fallbackCopy(trackingNum);
+            markCopied();
+          });
+        } else {
+          fallbackCopy(trackingNum);
+          markCopied();
+        }
+      } catch(e) {
+        fallbackCopy(trackingNum);
+        markCopied();
+      }
+      function fallbackCopy(val) {
+        var ta = document.createElement("textarea");
+        ta.value = val;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch(err) {}
+        document.body.removeChild(ta);
+      }
+      return false;
+    }
+
+    function hydrateOrderTrackingView(trackEl, tracking) {
+      if (!trackEl || !tracking) return;
+      var fulfillments = Array.isArray(tracking.fulfillments) ? tracking.fulfillments : [];
+      var primaryFulfillment = fulfillments.length > 0 ? fulfillments[0] : null;
+      var isCancelled = Boolean(tracking.cancelledAt);
+      var displayStatus = primaryFulfillment ? (primaryFulfillment.displayStatus || primaryFulfillment.status || "") : "";
+      var statusInfo = mapTrackingStatusInfo(displayStatus, tracking.displayFulfillmentStatus, isCancelled);
+
+      // 1. Update Hero Status Pill, Badge & Headline
+      var statusPillEl = trackEl.querySelector("[data-track-status-pill]");
+      if (statusPillEl) {
+        statusPillEl.className = "portal-status-pill " + statusInfo.pillClass;
+        statusPillEl.textContent = "● " + statusInfo.badge;
+      }
+      var checkBadgeEl = trackEl.querySelector("[data-track-check-badge]");
+      if (checkBadgeEl) {
+        checkBadgeEl.classList.remove("is-delivered", "is-cancelled");
+        if (statusInfo.isDelivered) {
+          checkBadgeEl.classList.add("is-delivered");
+          checkBadgeEl.textContent = "✓";
+        } else if (statusInfo.isCancelled) {
+          checkBadgeEl.classList.add("is-cancelled");
+          checkBadgeEl.textContent = "✕";
+        } else {
+          checkBadgeEl.textContent = statusInfo.step >= 2 ? "🚚" : "✓";
+        }
+      }
+      var headlineEl = trackEl.querySelector("[data-track-headline]");
+      if (headlineEl) headlineEl.textContent = statusInfo.headline;
+
+      var subEl = trackEl.querySelector("[data-track-sub]");
+      if (subEl) {
+        var subText = statusInfo.sub;
+        if (primaryFulfillment && primaryFulfillment.deliveredAt) {
+          subText = "Delivered on " + formatTrackDateTime(primaryFulfillment.deliveredAt, true) + ".";
+        } else if (primaryFulfillment && primaryFulfillment.estimatedDeliveryAt) {
+          subText = "Estimated delivery: " + formatTrackDateTime(primaryFulfillment.estimatedDeliveryAt, false) + ". " + statusInfo.sub;
+        }
+        subEl.textContent = subText;
+      }
+
+      // 2. Update 4-Step Visual Stepper
+      var stepperEl = trackEl.querySelector("[data-track-stepper]");
+      if (stepperEl) {
+        var stepLabels = statusInfo.isPickup
+          ? ["Confirmed", "Preparing", "Ready for pickup", "Picked up"]
+          : ["Confirmed", "On its way", "Out for delivery", "Delivered"];
+        var stepDates = [
+          formatTrackDateTime(tracking.createdAt, false),
+          primaryFulfillment ? formatTrackDateTime(primaryFulfillment.inTransitAt || primaryFulfillment.createdAt, false) : "",
+          "",
+          primaryFulfillment && primaryFulfillment.deliveredAt ? formatTrackDateTime(primaryFulfillment.deliveredAt, false) : (primaryFulfillment && primaryFulfillment.estimatedDeliveryAt ? "Est. " + formatTrackDateTime(primaryFulfillment.estimatedDeliveryAt, false) : "")
+        ];
+        if (primaryFulfillment && Array.isArray(primaryFulfillment.events)) {
+          primaryFulfillment.events.forEach(function(ev) {
+            var est = String(ev.status || "").toUpperCase();
+            if ((est === "OUT_FOR_DELIVERY" || est === "READY_FOR_PICKUP") && !stepDates[2]) {
+              stepDates[2] = formatTrackDateTime(ev.happenedAt, false);
+            }
+            if ((est === "DELIVERED" || est === "PICKED_UP") && !stepDates[3]) {
+              stepDates[3] = formatTrackDateTime(ev.happenedAt, false);
+            }
+          });
+        }
+
+        if (statusInfo.isCancelled) {
+          stepperEl.innerHTML = '<div style="grid-column:1/-1;padding:12px 16px;background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;color:#991B1B;font-size:13.5px;font-weight:500;">✕ This order was cancelled' + (tracking.cancelledAt ? ' on ' + escTrackHtml(formatTrackDateTime(tracking.cancelledAt, false)) : '') + (tracking.cancelReason ? ' (' + escTrackHtml(String(tracking.cancelReason).replace(/_/g, ' ').toLowerCase()) + ')' : '') + '.</div>';
+        } else {
+          var stepsHtml = "";
+          for (var s = 1; s <= 4; s++) {
+            var cls = "portal-track-step";
+            var dotContent = String(s);
+            if (s < statusInfo.step || (s === 4 && statusInfo.step === 4)) {
+              cls += " is-done";
+              dotContent = "✓";
+            } else if (s === statusInfo.step) {
+              cls += " is-current";
+              dotContent = s === 1 ? "✓" : String(s);
+            }
+            stepsHtml += '<div class="' + cls + '">' +
+              '<div class="portal-track-step-dot">' + dotContent + '</div>' +
+              '<div>' +
+                '<div class="portal-track-step-label">' + escTrackHtml(stepLabels[s - 1]) + '</div>' +
+                (stepDates[s - 1] ? '<div class="portal-track-step-date">' + escTrackHtml(stepDates[s - 1]) + '</div>' : '') +
+              '</div>' +
+            '</div>';
+          }
+          stepperEl.innerHTML = stepsHtml;
+        }
+      }
+
+      // 3. Update Payment Gateway info if available
+      if (tracking.paymentGatewayNames && tracking.paymentGatewayNames.length > 0) {
+        var payEl = trackEl.querySelector("[data-track-payment-gateway]");
+        if (payEl) {
+          payEl.textContent = tracking.paymentGatewayNames.join(", ");
+        }
+      }
+
+      // 4. Render Live Shipments & Carrier Scan Events
+      var shipmentsContainer = trackEl.querySelector("[data-track-shipments-body]");
+      if (shipmentsContainer && fulfillments.length > 0) {
+        var shipmentsHtml = "";
+        fulfillments.forEach(function(f, idx) {
+          var fInfo = mapTrackingStatusInfo(f.displayStatus || f.status, tracking.displayFulfillmentStatus, isCancelled);
+          var tList = Array.isArray(f.trackingInfo) ? f.trackingInfo : [];
+          var primaryTrack = tList.length > 0 ? tList[0] : null;
+          var carrierName = (primaryTrack && primaryTrack.company) ? primaryTrack.company : "Assigned Courier";
+          var trackingNum = (primaryTrack && primaryTrack.number) ? primaryTrack.number : "";
+          var carrierUrl = (primaryTrack && primaryTrack.url && !isShopifyOrderStatusUrl(primaryTrack.url)) ? primaryTrack.url : "";
+
+          shipmentsHtml += '<div class="portal-track-shipment-box">';
+          shipmentsHtml += '<div class="portal-track-shipment-head">';
+          shipmentsHtml += '<div>' +
+            '<div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);">' +
+              (fulfillments.length > 1 ? 'Shipment ' + (idx + 1) + ' of ' + fulfillments.length : 'Courier Shipment') +
+            '</div>' +
+            '<div style="font-size:15px;font-weight:600;color:var(--portal-text);margin-top:2px;">🚚 ' + escTrackHtml(carrierName) + '</div>' +
+          '</div>';
+          shipmentsHtml += '<span class="portal-status-pill ' + fInfo.pillClass + '">● ' + escTrackHtml(fInfo.badge) + '</span>';
+          shipmentsHtml += '</div>';
+
+          if (tList.length > 0) {
+            tList.forEach(function(ti) {
+              if (!ti.number && !ti.url) return;
+              var extUrl = (ti.url && !isShopifyOrderStatusUrl(ti.url)) ? ti.url : "";
+              shipmentsHtml += '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px;">';
+              if (ti.number) {
+                shipmentsHtml += '<div class="portal-track-number-pill">' +
+                  '<span style="font-family:var(--portal-font-modern);font-size:11.5px;font-weight:600;color:var(--portal-text-muted);text-transform:uppercase;">Tracking #</span>' +
+                  '<span>' + escTrackHtml(ti.number) + '</span>' +
+                  '<button type="button" class="portal-track-copy-btn portal-btn-copy-tracking" data-tracking-number="' + escTrackHtml(ti.number) + '">Copy</button>' +
+                '</div>';
+              }
+              if (extUrl) {
+                shipmentsHtml += '<a href="' + escTrackHtml(extUrl) + '" target="_blank" rel="noopener noreferrer" class="portal-btn-sm" style="color:var(--portal-primary);font-weight:600;">Track on ' + escTrackHtml(ti.company || carrierName) + ' ↗</a>';
+              }
+              shipmentsHtml += '</div>';
+            });
+          } else if (trackingNum || carrierUrl) {
+            shipmentsHtml += '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px;">';
+            if (trackingNum) {
+              shipmentsHtml += '<div class="portal-track-number-pill"><span>' + escTrackHtml(trackingNum) + '</span><button type="button" class="portal-track-copy-btn portal-btn-copy-tracking" data-tracking-number="' + escTrackHtml(trackingNum) + '">Copy</button></div>';
+            }
+            if (carrierUrl) {
+              shipmentsHtml += '<a href="' + escTrackHtml(carrierUrl) + '" target="_blank" rel="noopener noreferrer" class="portal-btn-sm" style="color:var(--portal-primary);font-weight:600;">Track on Carrier Site ↗</a>';
+            }
+            shipmentsHtml += '</div>';
+          }
+
+          if (f.estimatedDeliveryAt && !f.deliveredAt) {
+            shipmentsHtml += '<div style="font-size:13px;color:#065F46;background:#ECFDF5;border:1px solid #A7F3D0;border-radius:6px;padding:7px 11px;margin-bottom:10px;font-weight:500;">📅 Estimated Delivery: <strong>' + escTrackHtml(formatTrackDateTime(f.estimatedDeliveryAt, false)) + '</strong></div>';
+          }
+
+          if (f.items && f.items.length > 0 && fulfillments.length > 1) {
+            shipmentsHtml += '<div style="font-size:12px;color:var(--portal-text-muted);margin-bottom:10px;"><strong>Items in this package:</strong> ' +
+              f.items.map(function(it) { return escTrackHtml(it.title) + ' (&times;' + (it.quantity || 1) + ')'; }).join(', ') +
+            '</div>';
+          }
+
+          // Carrier Scan Events Timeline
+          var events = Array.isArray(f.events) ? f.events : [];
+          shipmentsHtml += '<div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--portal-border);">';
+          shipmentsHtml += '<div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);margin-bottom:8px;">Courier Scan &amp; Shipment Updates</div>';
+          shipmentsHtml += '<ul class="portal-track-timeline">';
+
+          if (events.length > 0) {
+            events.forEach(function(ev, evIdx) {
+              var locParts = [ev.city, ev.province, ev.country].filter(Boolean);
+              var locStr = locParts.join(", ");
+              shipmentsHtml += '<li class="portal-track-event' + (evIdx === 0 ? ' is-latest' : '') + '">' +
+                '<div class="portal-track-event-title">' + escTrackHtml(formatEventStatusLabel(ev.status)) + '</div>' +
+                (ev.message ? '<div class="portal-track-event-msg">' + escTrackHtml(ev.message) + '</div>' : '') +
+                '<div class="portal-track-event-meta">' +
+                  (ev.happenedAt ? '<span>🕒 ' + escTrackHtml(formatTrackDateTime(ev.happenedAt, true)) + '</span>' : '') +
+                  (locStr ? '<span>📍 ' + escTrackHtml(locStr) + '</span>' : '') +
+                '</div>' +
+              '</li>';
+            });
+          } else {
+            if (f.deliveredAt) {
+              shipmentsHtml += '<li class="portal-track-event is-latest"><div class="portal-track-event-title">Delivered</div><div class="portal-track-event-msg">Shipment delivered to recipient address.</div><div class="portal-track-event-meta"><span>🕒 ' + escTrackHtml(formatTrackDateTime(f.deliveredAt, true)) + '</span></div></li>';
+            }
+            if (f.inTransitAt) {
+              shipmentsHtml += '<li class="portal-track-event' + (!f.deliveredAt ? ' is-latest' : '') + '"><div class="portal-track-event-title">In Transit</div><div class="portal-track-event-msg">Package is in transit with ' + escTrackHtml(carrierName) + '.</div><div class="portal-track-event-meta"><span>🕒 ' + escTrackHtml(formatTrackDateTime(f.inTransitAt, true)) + '</span></div></li>';
+            }
+            shipmentsHtml += '<li class="portal-track-event' + (!f.deliveredAt && !f.inTransitAt ? ' is-latest' : '') + '"><div class="portal-track-event-title">Dispatched via ' + escTrackHtml(carrierName) + '</div><div class="portal-track-event-msg">' + (trackingNum ? 'Tracking reference ' + escTrackHtml(trackingNum) + ' assigned.' : 'Your shipment has been fulfilled and dispatched.') + '</div>' + (f.createdAt ? '<div class="portal-track-event-meta"><span>🕒 ' + escTrackHtml(formatTrackDateTime(f.createdAt, true)) + '</span></div>' : '') + '</li>';
+          }
+
+          // Always append initial Order Confirmed milestone at bottom
+          if (tracking.createdAt) {
+            shipmentsHtml += '<li class="portal-track-event"><div class="portal-track-event-title">Order Confirmed</div><div class="portal-track-event-msg">Order ' + escTrackHtml(tracking.name || "") + ' was confirmed and queued for fulfillment.</div><div class="portal-track-event-meta"><span>🕒 ' + escTrackHtml(formatTrackDateTime(tracking.createdAt, true)) + '</span></div></li>';
+          }
+
+          shipmentsHtml += '</ul></div></div>';
+        });
+        shipmentsContainer.innerHTML = shipmentsHtml;
+      }
+
+      var syncBadge = trackEl.querySelector("[data-track-sync-status]");
+      if (syncBadge) {
+        syncBadge.innerHTML = '<span style="color:#10B981;">●</span> Live synced';
+      }
+    }
+
+    function fetchLiveOrderTracking(orderId, trackEl, forceRefresh) {
+      if (!orderId || !trackEl) return;
+      var syncBadge = trackEl.querySelector("[data-track-sync-status]");
+      if (!forceRefresh && portalTrackingCache[orderId]) {
+        hydrateOrderTrackingView(trackEl, portalTrackingCache[orderId]);
+        return;
+      }
+      if (syncBadge) {
+        syncBadge.innerHTML = '<span>⏳</span> Syncing live scans...';
+      }
+      try {
+        var fetchUrl = window.location.pathname + "?portal_action=order_tracking&order_id=" + encodeURIComponent(orderId) + (forceRefresh ? "&refresh=1" : "");
+        fetch(fetchUrl, {
+          method: "GET",
+          credentials: "same-origin",
+          headers: { "Accept": "application/json", "X-Requested-With": "XMLHttpRequest" }
+        })
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+            if (data && data.success && data.tracking) {
+              portalTrackingCache[orderId] = data.tracking;
+              hydrateOrderTrackingView(trackEl, data.tracking);
+            } else if (syncBadge) {
+              syncBadge.innerHTML = '<span style="color:var(--portal-primary);">●</span> Order synced';
+            }
+          })
+          .catch(function() {
+            if (syncBadge) {
+              syncBadge.innerHTML = '<span style="color:var(--portal-primary);">●</span> Order synced';
+            }
+          });
+      } catch(e) {
+        if (syncBadge) {
+          syncBadge.innerHTML = '<span style="color:var(--portal-primary);">●</span> Order synced';
+        }
+      }
+    }
+
+    function openOrderTracking(btnOrId) {
+      try {
+        var trackEl = null;
+        var btn = (btnOrId && btnOrId.nodeType) ? btnOrId : null;
+        var cleanTarget = (!btn && btnOrId) ? String(btnOrId).trim() : "";
+        var targetId = cleanTarget || (btn && btn.getAttribute ? btn.getAttribute("data-order-id") : "");
+        var targetName = (btn && btn.getAttribute ? btn.getAttribute("data-order-name") : "");
+        var targetNum = (btn && btn.getAttribute ? btn.getAttribute("data-order-number") : "");
+        var targetIdx = (btn && btn.getAttribute ? btn.getAttribute("data-order-index") : "");
+
+        if (targetId) {
+          trackEl = document.getElementById("portal-track-view-" + targetId);
+        }
+        if (!trackEl) {
+          var allTracks = document.querySelectorAll(".portal-order-track-detail");
+          for (var i = 0; i < allTracks.length; i++) {
+            var item = allTracks[i];
+            var iId = (item.getAttribute("data-order-id") || "").trim();
+            var iName = (item.getAttribute("data-order-name") || "").trim();
+            var iNum = (item.getAttribute("data-order-number") || "").trim();
+            var iIdx = (item.getAttribute("data-order-index") || "").trim();
+            if (targetId && (iId === targetId || item.id === "portal-track-view-" + targetId)) { trackEl = item; break; }
+            if (targetName && iName.toLowerCase() === targetName.toLowerCase()) { trackEl = item; break; }
+            if (targetNum && (iNum === targetNum || iId.replace(/\\D/g, "") === targetNum)) { trackEl = item; break; }
+            if (targetIdx && iIdx === targetIdx) { trackEl = item; break; }
+            if (cleanTarget && (iId === cleanTarget || iNum === cleanTarget || item.id.indexOf(cleanTarget) !== -1)) { trackEl = item; break; }
+          }
+        }
+        if (!trackEl) {
+          trackEl = document.querySelector(".portal-order-track-detail");
+        }
+
+        if (trackEl) {
+          // Ensure Orders tab is visible if triggered from another tab or deep link
+          var ordersPanel = document.getElementById("portal-tab-panel-orders");
+          if (ordersPanel && ordersPanel.style.display === "none") {
+            switchPortalTab("orders", false);
+          }
+
+          document.querySelectorAll(".portal-order-card").forEach(function(c) {
+            c.style.setProperty("display", "none", "important");
+          });
+          document.querySelectorAll(".portal-order-invoice-detail").forEach(function(el) {
+            el.style.setProperty("display", "none", "important");
+            el.classList.remove("is-active");
+          });
+          document.querySelectorAll(".portal-order-track-detail").forEach(function(el) {
+            el.style.setProperty("display", "none", "important");
+            el.classList.remove("is-active");
+          });
+
+          trackEl.style.setProperty("display", "block", "important");
+          trackEl.classList.add("is-active");
+
+          var ordersContainer = document.getElementById("portal-orders-container") || document.getElementById("portal-orders-list-view");
+          if (ordersContainer) ordersContainer.classList.add("in-invoice-mode");
+
+          window.scrollTo({ top: 0, behavior: "smooth" });
+
+          var ref = (trackEl.getAttribute("data-order-id") || targetId || cleanTarget || "").trim();
+          if (ref) {
+            try { history.pushState({ trackOrderId: ref }, "", "#track-" + encodeURIComponent(ref)); } catch(e){}
+            fetchLiveOrderTracking(ref, trackEl, false);
+          }
+        }
+      } catch(err) {
+        console.error("openOrderTracking error:", err);
+      }
+      return false;
+    }
+
+    function closeOrderTracking() {
+      return closeOrderInvoice();
+    }
+
     function printOrderInvoiceDoc(btn) {
+      if (window.__portalPrintInProgress) {
+        return false;
+      }
+      window.__portalPrintInProgress = true;
+
+      var prevTitle = document.title;
+      var cleanedUp = false;
+      var fallbackTimer = null;
+
+      function finishPrintCleanup() {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        try { window.removeEventListener("afterprint", finishPrintCleanup); } catch(e) {}
+        document.body.classList.remove("portal-printing-invoice");
+        try { document.title = prevTitle; } catch(e) {}
+        setTimeout(function() {
+          window.__portalPrintInProgress = false;
+        }, 400);
+      }
+
       try {
         var inv = (btn && btn.closest) ? btn.closest(".portal-order-invoice-detail") : null;
         if (!inv) {
@@ -3177,6 +4652,10 @@ ${googleFontLink}
         if (inv) {
           document.querySelectorAll(".portal-order-card").forEach(function(c) {
             c.style.setProperty("display", "none", "important");
+          });
+          document.querySelectorAll(".portal-order-track-detail").forEach(function(el) {
+            el.style.setProperty("display", "none", "important");
+            el.classList.remove("is-active");
           });
           document.querySelectorAll(".portal-order-invoice-detail").forEach(function(el) {
             el.style.setProperty("display", "none", "important");
@@ -3188,25 +4667,26 @@ ${googleFontLink}
 
         var docEl = inv ? inv.querySelector(".portal-invoice-paper") : null;
         var orderName = docEl ? (docEl.getAttribute("data-order-name") || "") : "";
-        var prevTitle = document.title;
         if (orderName) {
           try { document.title = "Invoice " + orderName + " - " + (window.portalShopName || document.title); } catch(e){}
         }
 
         document.body.classList.add("portal-printing-invoice");
+        try { window.addEventListener("afterprint", finishPrintCleanup); } catch(e) {}
 
         try {
           window.print();
         } catch(err) {
           console.error("window.print error:", err);
+          finishPrintCleanup();
         }
 
-        setTimeout(function() {
-          document.body.classList.remove("portal-printing-invoice");
-          try { document.title = prevTitle; } catch(e){}
-        }, 1200);
+        if (!cleanedUp) {
+          fallbackTimer = setTimeout(finishPrintCleanup, 1200);
+        }
       } catch(err) {
         console.error("printOrderInvoiceDoc error:", err);
+        finishPrintCleanup();
       }
       return false;
     }
@@ -3214,6 +4694,14 @@ ${googleFontLink}
     // Expose both new and legacy function names on window for inline handlers
     window.openOrderInvoice = openOrderInvoice;
     window.closeOrderInvoice = closeOrderInvoice;
+    window.openOrderTracking = openOrderTracking;
+    window.closeOrderTracking = closeOrderTracking;
+    window.copyPortalTrackingNumber = copyPortalTrackingNumber;
+    window.refreshOrderTracking = function(orderId, btn) {
+      var trackEl = (btn && btn.closest) ? btn.closest(".portal-order-track-detail") : document.getElementById("portal-track-view-" + orderId);
+      if (trackEl) fetchLiveOrderTracking(orderId || trackEl.getAttribute("data-order-id"), trackEl, true);
+      return false;
+    };
     window.printOrderInvoiceDoc = printOrderInvoiceDoc;
     window.showInvoiceDetail = function(orderId, orderName, orderIndex, btn) {
       return openOrderInvoice(btn || orderId);
@@ -3230,15 +4718,20 @@ ${googleFontLink}
           return openOrderInvoice(this);
         };
       });
+      document.querySelectorAll(".portal-btn-track-order").forEach(function(btn) {
+        btn.onclick = function(e) {
+          return openOrderTracking(this);
+        };
+      });
       document.querySelectorAll(".portal-btn-back-to-orders").forEach(function(btn) {
         btn.onclick = function(e) {
           return closeOrderInvoice();
         };
       });
       document.querySelectorAll(".portal-btn-print-invoice").forEach(function(btn) {
-        btn.onclick = function(e) {
-          return printOrderInvoiceDoc(this);
-        };
+        // Handled exclusively by the capture-phase delegated click listener to avoid duplicate print dialogs
+        btn.removeAttribute("onclick");
+        btn.onclick = null;
       });
       var sampleBtn = document.getElementById("portal-toggle-sample-invoice-btn");
       if (sampleBtn) {
@@ -3305,6 +4798,28 @@ ${googleFontLink}
         return false;
       }
 
+      var trackBtn = el.closest(".portal-btn-track-order");
+      if (trackBtn) {
+        if (e.preventDefault) e.preventDefault();
+        openOrderTracking(trackBtn);
+        return false;
+      }
+
+      var copyTrackBtn = el.closest(".portal-btn-copy-tracking");
+      if (copyTrackBtn) {
+        if (e.preventDefault) e.preventDefault();
+        copyPortalTrackingNumber(copyTrackBtn.getAttribute("data-tracking-number"), copyTrackBtn);
+        return false;
+      }
+
+      var refreshTrackBtn = el.closest(".portal-btn-refresh-tracking");
+      if (refreshTrackBtn) {
+        if (e.preventDefault) e.preventDefault();
+        var tEl = refreshTrackBtn.closest(".portal-order-track-detail");
+        if (tEl) fetchLiveOrderTracking(tEl.getAttribute("data-order-id"), tEl, true);
+        return false;
+      }
+
       var backBtn = el.closest(".portal-btn-back-to-orders");
       if (backBtn) {
         if (e.preventDefault) e.preventDefault();
@@ -3315,6 +4830,8 @@ ${googleFontLink}
       var printBtn = el.closest(".portal-btn-print-invoice");
       if (printBtn) {
         if (e.preventDefault) e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
         printOrderInvoiceDoc(printBtn);
         return false;
       }
@@ -3327,13 +4844,19 @@ ${googleFontLink}
     }, true);
 
     function checkInvoiceHash() {
-      if (window.location.hash && window.location.hash.indexOf("#invoice-") === 0) {
+      if (window.location.hash && window.location.hash.indexOf("#track-") === 0) {
+        var trackHashVal = decodeURIComponent(window.location.hash.replace("#track-", "")).trim();
+        openOrderTracking(trackHashVal);
+      } else if (window.location.hash && window.location.hash.indexOf("#invoice-") === 0) {
         var hashVal = decodeURIComponent(window.location.hash.replace("#invoice-", "")).trim();
         showInvoiceDetail(hashVal, hashVal, hashVal);
       } else {
         var urlParams = new URLSearchParams(window.location.search);
+        var qTrackId = urlParams.get("track");
         var qOrderId = urlParams.get("order_id") || urlParams.get("invoice");
-        if (qOrderId) {
+        if (qTrackId) {
+          openOrderTracking(qTrackId);
+        } else if (qOrderId) {
           showInvoiceDetail(qOrderId, qOrderId, qOrderId);
         }
       }
@@ -3341,7 +4864,7 @@ ${googleFontLink}
 
     window.addEventListener("hashchange", checkInvoiceHash);
     window.addEventListener("popstate", function() {
-      if (window.location.hash && window.location.hash.indexOf("#invoice-") === 0) {
+      if (window.location.hash && (window.location.hash.indexOf("#invoice-") === 0 || window.location.hash.indexOf("#track-") === 0)) {
         checkInvoiceHash();
       } else {
         hideInvoiceDetail();
@@ -3357,7 +4880,9 @@ ${googleFontLink}
 </script>`;
 }
 
-function renderOrdersPanel(pathPrefix: string) {
+function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any = {}) {
+  const safeSupportUrl = supportUrl ? escapeHtml(supportUrl) : "";
+  const showInvoice = appSettings?.general?.downloadInvoice !== false;
   return `<div class="portal-panel">
   <div class="portal-panel-header">
     <div>
@@ -3373,7 +4898,7 @@ function renderOrdersPanel(pathPrefix: string) {
   <hr class="portal-divider" />
 
   {% if customer.orders.size == 0 %}
-    <div style="text-align:center; padding:56px 24px; background:#FAF7F2; border:1px dashed var(--portal-gold-border); border-radius:var(--portal-radius);">
+    <div style="text-align:center; padding:56px 24px; background:var(--portal-foreground); border:1px dashed var(--portal-border); border-radius:var(--portal-radius);">
       <div style="font-size:48px; margin-bottom:12px;">📦</div>
       <h3 style="font-family:var(--portal-heading-font); font-size:26px; margin:0 0 8px; font-weight:400;">No Orders Placed Yet</h3>
       <p class="portal-pane-subtitle" style="max-width:420px; margin:0 auto 24px;">
@@ -3393,7 +4918,7 @@ function renderOrdersPanel(pathPrefix: string) {
         <button type="button" class="portal-button-secondary" onclick="var box=document.getElementById('portal-sample-invoice-wrapper'); if(box){ var isH=box.style.display==='none'||!box.style.display; box.style.setProperty('display',isH?'none':'none','important'); } if(window.toggleSampleInvoice){ window.toggleSampleInvoice(event); }" style="font-weight:600; font-size:14px; padding:9px 18px; cursor:pointer;">
           ← Hide Sample Preview
         </button>
-        <button type="button" class="portal-button portal-btn-print-invoice" onclick="if(window.printOrderInvoice){ window.printOrderInvoice('sample', '1'); } else { window.print(); } return false;" style="font-size:14px; padding:9px 18px; gap:6px; cursor:pointer;">
+        <button type="button" class="portal-button portal-btn-print-invoice" style="font-size:14px; padding:9px 18px; gap:6px; cursor:pointer;">
           🖨️ Download / Print Invoice
         </button>
       </div>
@@ -3535,7 +5060,7 @@ function renderOrdersPanel(pathPrefix: string) {
     </div>
   {% else %}
     <div id="portal-orders-list-view">
-      {% for order in customer.orders %}
+      {% for order in customer.orders limit: 25 %}
         {% assign order_curr = order.total_price_set.presentment_money.currency_code | default: order.currency | default: shop.currency | upcase %}
         {% case order_curr %}
           {% when 'INR' %}
@@ -3625,19 +5150,13 @@ function renderOrdersPanel(pathPrefix: string) {
           <!-- Action Strip -->
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:20px; padding-top:14px; border-top:1px solid var(--portal-border-light); flex-wrap:wrap; gap:10px;">
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" class="portal-button portal-btn-view-invoice" onclick="(function(btn){ var card=btn.closest('.portal-order-card'); var inv=card?card.nextElementSibling:null; while(inv&&!inv.classList.contains('portal-order-invoice-detail')){inv=inv.nextElementSibling;} if(!inv){inv=document.getElementById('portal-invoice-view-{{ order.id }}');} if(inv){ document.querySelectorAll('.portal-order-card').forEach(function(c){c.style.setProperty('display','none','important');}); document.querySelectorAll('.portal-order-invoice-detail').forEach(function(el){el.style.setProperty('display','none','important');el.classList.remove('is-active');}); inv.style.setProperty('display','block','important'); inv.classList.add('is-active'); window.scrollTo({top:0,behavior:'smooth'}); } if(window.openOrderInvoice){try{window.openOrderInvoice(btn);}catch(e){}} })(this); return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="font-size:13px; padding:7px 15px; font-weight:600; cursor:pointer;">
+              ${showInvoice ? `<button type="button" class="portal-button portal-btn-view-invoice" onclick="(function(btn){ var card=btn.closest('.portal-order-card'); var inv=card?card.nextElementSibling:null; while(inv&&!inv.classList.contains('portal-order-invoice-detail')){inv=inv.nextElementSibling;} if(!inv){inv=document.getElementById('portal-invoice-view-{{ order.id }}');} if(inv){ document.querySelectorAll('.portal-order-card').forEach(function(c){c.style.setProperty('display','none','important');}); document.querySelectorAll('.portal-order-invoice-detail').forEach(function(el){el.style.setProperty('display','none','important');el.classList.remove('is-active');}); inv.style.setProperty('display','block','important'); inv.classList.add('is-active'); window.scrollTo({top:0,behavior:'smooth'}); } if(window.openOrderInvoice){try{window.openOrderInvoice(btn);}catch(e){}} })(this); return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="font-size:13px; padding:7px 15px; font-weight:600; cursor:pointer;">
                 📄 View Invoice & Details
+              </button>` : ""}
+              <button type="button" class="portal-button-secondary portal-btn-track-order" onclick="(function(btn){ var t=document.getElementById('portal-track-view-{{ order.id }}'); if(t){ document.querySelectorAll('.portal-order-card').forEach(function(c){c.style.setProperty('display','none','important');}); document.querySelectorAll('.portal-order-invoice-detail,.portal-order-track-detail').forEach(function(el){el.style.setProperty('display','none','important');el.classList.remove('is-active');}); t.style.setProperty('display','block','important'); t.classList.add('is-active'); window.scrollTo({top:0,behavior:'smooth'}); } if(window.openOrderTracking){try{window.openOrderTracking(btn);}catch(e){}} })(this); return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="font-size:13px; padding:7px 14px; cursor:pointer;">
+                🚚 Track Courier
               </button>
-              {% if order.order_status_url %}
-                <a href="{{ order.order_status_url }}" target="_blank" rel="noopener" class="portal-button-secondary" style="font-size:13px; padding:7px 14px;">
-                  🚚 Track Courier ↗
-                </a>
-              {% endif %}
-              {% if support_url != blank %}
-                <a href="{{ support_url }}" target="_blank" rel="noopener" class="portal-button-secondary" style="font-size:13px; padding:7px 14px;">
-                  💬 Contact Support
-                </a>
-              {% endif %}
+              ${safeSupportUrl ? `<a href="${safeSupportUrl}" target="_blank" rel="noopener" class="portal-button-secondary" style="font-size:13px; padding:7px 14px;">💬 Contact Support</a>` : ""}
             </div>
             {% if order.shipping_address %}
               <div style="font-size:13px; color:var(--portal-text-muted);">
@@ -3646,19 +5165,7 @@ function renderOrdersPanel(pathPrefix: string) {
             {% endif %}
           </div>
         </article>
-      {% assign order_curr = order.total_price_set.presentment_money.currency_code | default: order.currency %}
-      {% if order_curr == blank %}
-        {% if order.shipping_address.country_code == 'IN' or order.billing_address.country_code == 'IN' %}
-          {% assign order_curr = 'INR' %}
-        {% elsif order.shipping_address.country_code == 'GB' or order.billing_address.country_code == 'GB' or order.shipping_address.country_code == 'UK' %}
-          {% assign order_curr = 'GBP' %}
-        {% elsif order.shipping_address.country_code == 'US' or order.billing_address.country_code == 'US' %}
-          {% assign order_curr = 'USD' %}
-        {% else %}
-          {% assign order_curr = shop.currency | default: 'USD' %}
-        {% endif %}
-      {% endif %}
-      {% assign order_curr = order_curr | default: 'USD' | upcase %}
+      {% assign order_curr = order.total_price_set.presentment_money.currency_code | default: order.currency | default: shop.currency | default: 'USD' | upcase %}
       {% case order_curr %}
         {% when 'INR' %}
           {% assign curr_symbol = '₹' %}
@@ -3718,14 +5225,12 @@ function renderOrdersPanel(pathPrefix: string) {
             ← Back to All Orders
           </button>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="portal-button portal-btn-print-invoice" onclick="(function(btn){ var inv=btn?btn.closest('.portal-order-invoice-detail'):null; if(!inv){inv=document.getElementById('portal-invoice-view-{{ order.id }}');} if(inv){ document.querySelectorAll('.portal-order-card').forEach(function(c){c.style.setProperty('display','none','important');}); document.querySelectorAll('.portal-order-invoice-detail').forEach(function(el){el.style.setProperty('display','none','important');el.classList.remove('is-active');}); inv.style.setProperty('display','block','important'); inv.classList.add('is-active'); } if(window.printOrderInvoiceDoc){try{window.printOrderInvoiceDoc(btn);return;}catch(e){}} window.print(); })(this); return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-index="{{ forloop.index }}" style="font-size:14px; padding:9px 18px; gap:6px; cursor:pointer;">
+            <button type="button" class="portal-button portal-btn-print-invoice" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-index="{{ forloop.index }}" style="font-size:14px; padding:9px 18px; gap:6px; cursor:pointer;">
               🖨️ Download / Print Invoice
             </button>
-            {% if order.order_status_url %}
-              <a href="{{ order.order_status_url }}" target="_blank" rel="noopener" class="portal-button-secondary" style="font-size:14px; padding:9px 16px;">
-                🚚 Track Courier ↗
-              </a>
-            {% endif %}
+            <button type="button" class="portal-button-secondary portal-btn-track-order" onclick="if(window.openOrderTracking){window.openOrderTracking(this);} return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="font-size:14px; padding:9px 16px; cursor:pointer;">
+              🚚 Track Courier
+            </button>
           </div>
         </div>
 
@@ -3875,7 +5380,7 @@ function renderOrdersPanel(pathPrefix: string) {
                     <td>
                       <div style="display:flex; align-items:center; gap:12px;">
                         {% if line.image %}
-                          <img src="{{ line.image | image_url: width: 100 }}" alt="{{ line.title | escape }}" style="width:44px; height:44px; object-fit:cover; border-radius:6px; border:1px solid var(--portal-border-light); flex-shrink:0;" />
+                          <img src="{{ line.image | image_url: width: 100 }}" alt="{{ line.title | escape }}" loading="lazy" decoding="async" style="width:44px; height:44px; object-fit:cover; border-radius:6px; border:1px solid var(--portal-border-light); flex-shrink:0;" />
                         {% endif %}
                         <div>
                           <div style="font-family:var(--portal-font-editorial); font-size:16px; font-weight:500; color:var(--portal-text);">
@@ -3958,113 +5463,448 @@ function renderOrdersPanel(pathPrefix: string) {
           </div>
         </div>
       </div>
+
+      <!-- In-App Shopify-Default Style Courier Tracking & Order Status View -->
+      {% assign tr_company = '' %}
+      {% assign tr_number = '' %}
+      {% assign tr_url = '' %}
+      {% assign tr_shipped_at = '' %}
+      {% assign tr_is_pickup = false %}
+      {% if order.fulfillments.size > 0 %}
+        {% assign tr_f = order.fulfillments.first %}
+        {% assign tr_company = tr_f.tracking_company | default: '' %}
+        {% assign tr_number = tr_f.tracking_number | default: '' %}
+        {% assign tr_url = tr_f.tracking_url | default: '' %}
+        {% assign tr_shipped_at = tr_f.created_at | date: "%b %d, %Y" %}
+        {% if tr_f.fulfillment_type == 'pickup' or order.pickup_in_store or tr_f.service == 'pickup' %}
+          {% assign tr_is_pickup = true %}
+        {% endif %}
+      {% else %}
+        {% for li in order.line_items %}
+          {% if li.fulfillment %}
+            {% if tr_company == blank and li.fulfillment.tracking_company != blank %}
+              {% assign tr_company = li.fulfillment.tracking_company %}
+            {% endif %}
+            {% if tr_number == blank and li.fulfillment.tracking_number != blank %}
+              {% assign tr_number = li.fulfillment.tracking_number %}
+            {% endif %}
+            {% if tr_url == blank and li.fulfillment.tracking_url != blank %}
+              {% assign tr_url = li.fulfillment.tracking_url %}
+            {% endif %}
+            {% if tr_shipped_at == blank and li.fulfillment.created_at != blank %}
+              {% assign tr_shipped_at = li.fulfillment.created_at | date: "%b %d, %Y" %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+      {% endif %}
+
+      {% assign tr_step = 1 %}
+      {% assign tr_badge = 'Confirmed' %}
+      {% assign tr_headline = 'Your order is confirmed' %}
+      {% assign tr_sub = 'We have received your order and are preparing it for dispatch. Courier tracking updates will appear here.' %}
+      {% if order.cancelled %}
+        {% assign tr_step = 0 %}
+        {% assign tr_badge = 'Cancelled' %}
+        {% assign tr_headline = 'Your order has been cancelled' %}
+        {% assign tr_sub = 'If you have questions about this cancellation or refund, please contact our support team.' %}
+      {% elsif tr_is_pickup and order.fulfillment_status == 'fulfilled' %}
+        {% assign tr_step = 3 %}
+        {% assign tr_badge = 'Ready for Pickup' %}
+        {% assign tr_headline = 'Your order is ready for pickup' %}
+        {% assign tr_sub = 'Please visit the store pickup location with your order confirmation.' %}
+      {% elsif order.fulfillment_status == 'fulfilled' %}
+        {% assign tr_step = 2 %}
+        {% assign tr_badge = 'On its way' %}
+        {% assign tr_headline = 'Your order is on its way' %}
+        {% assign tr_sub = 'Your shipment has been packed and dispatched. Live courier scan updates are displayed below.' %}
+      {% elsif order.fulfillment_status == 'partial' %}
+        {% assign tr_step = 2 %}
+        {% assign tr_badge = 'Partially Shipped' %}
+        {% assign tr_headline = 'Part of your order is on its way' %}
+        {% assign tr_sub = 'Some items in your order have shipped while the remaining items are being prepared.' %}
+      {% endif %}
+
+      <div id="portal-track-view-{{ order.id }}" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" class="portal-order-track-detail" style="display:none;">
+        <!-- Top Action Bar -->
+        <div class="portal-track-topbar">
+          <button type="button" class="portal-button-secondary portal-btn-back-to-orders" onclick="if(window.closeOrderTracking){window.closeOrderTracking();} return false;" style="font-weight:600; font-size:14px; padding:9px 18px; gap:6px; cursor:pointer;">
+            ← Back to All Orders
+          </button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <span class="portal-track-sync-pill" data-track-sync-status>
+              <span style="color:var(--portal-primary);">●</span> Ready
+            </span>
+            <button type="button" class="portal-button-secondary portal-btn-refresh-tracking" onclick="if(window.refreshOrderTracking){window.refreshOrderTracking('{{ order.id }}', this);} return false;" style="font-size:13px; padding:8px 13px; cursor:pointer;" title="Refresh live courier scans">
+              ↻ Refresh
+            </button>
+            <button type="button" class="portal-button portal-btn-view-invoice" onclick="if(window.openOrderInvoice){window.openOrderInvoice(this);} return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="font-size:13px; padding:8px 15px; font-weight:600; cursor:pointer;">
+              📄 View Invoice
+            </button>
+          </div>
+        </div>
+
+        <!-- Shopify-Style Order Confirmation & Status Header -->
+        <div class="portal-track-hero-card">
+          <div class="portal-track-hero-left">
+            <div class="portal-track-check-badge{% if order.cancelled %} is-cancelled{% endif %}" data-track-check-badge>
+              {% if order.cancelled %}✕{% elsif tr_step >= 2 %}🚚{% else %}✓{% endif %}
+            </div>
+            <div>
+              <div style="font-size:12px; color:var(--portal-text-muted); font-weight:500;">
+                Confirmation {{ order.name | escape }} &bull; Placed {{ order.created_at | date: "%B %d, %Y" }}
+              </div>
+              <div style="font-family:var(--portal-heading-font); font-size:26px; font-weight:400; color:var(--portal-text); line-height:1.15; margin-top:2px;">
+                Thank you, {{ customer.first_name | default: order.shipping_address.first_name | default: "Valued Customer" | escape }}!
+              </div>
+            </div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            {% if order.financial_status == 'paid' %}
+              <span class="portal-status-pill paid">● Paid</span>
+            {% else %}
+              <span class="portal-status-pill unfulfilled">● {{ order.financial_status_label | default: order.financial_status | capitalize | escape }}</span>
+            {% endif %}
+            <span class="portal-status-pill {% if order.cancelled %}unfulfilled{% elsif tr_step >= 2 %}fulfilled{% else %}unfulfilled{% endif %}" data-track-status-pill>
+              ● {{ tr_badge }}
+            </span>
+          </div>
+        </div>
+
+        <!-- 2-Column Shopify Default Order Status Grid -->
+        <div class="portal-track-grid">
+          <!-- Left Main Column: Progress Stepper, Courier & Scans, Order Details -->
+          <div class="portal-track-col">
+            <!-- 1. Live Delivery Status & 4-Step Progress Stepper -->
+            <div class="portal-track-card">
+              <h3 class="portal-track-card-title" data-track-headline>{{ tr_headline }}</h3>
+              <p class="portal-track-status-sub" data-track-sub>{{ tr_sub }}</p>
+
+              <div class="portal-track-stepper" data-track-stepper>
+                {% if order.cancelled %}
+                  <div style="grid-column:1/-1; padding:12px 16px; background:#FEF2F2; border:1px solid #FECACA; border-radius:8px; color:#991B1B; font-size:13.5px; font-weight:500;">
+                    ✕ This order was cancelled{% if order.cancelled_at %} on {{ order.cancelled_at | date: "%B %d, %Y" }}{% endif %}{% if order.cancel_reason_label %} ({{ order.cancel_reason_label | escape }}){% endif %}.
+                  </div>
+                {% else %}
+                  <div class="portal-track-step {% if tr_step > 1 %}is-done{% elsif tr_step == 1 %}is-current{% endif %}">
+                    <div class="portal-track-step-dot">✓</div>
+                    <div>
+                      <div class="portal-track-step-label">Confirmed</div>
+                      <div class="portal-track-step-date">{{ order.created_at | date: "%b %d" }}</div>
+                    </div>
+                  </div>
+                  <div class="portal-track-step {% if tr_step > 2 %}is-done{% elsif tr_step == 2 %}is-current{% endif %}">
+                    <div class="portal-track-step-dot">{% if tr_step > 2 %}✓{% else %}2{% endif %}</div>
+                    <div>
+                      <div class="portal-track-step-label">{% if tr_is_pickup %}Preparing{% else %}On its way{% endif %}</div>
+                      {% if tr_shipped_at != blank %}<div class="portal-track-step-date">{{ tr_shipped_at }}</div>{% endif %}
+                    </div>
+                  </div>
+                  <div class="portal-track-step {% if tr_step > 3 %}is-done{% elsif tr_step == 3 %}is-current{% endif %}">
+                    <div class="portal-track-step-dot">{% if tr_step > 3 %}✓{% else %}3{% endif %}</div>
+                    <div>
+                      <div class="portal-track-step-label">{% if tr_is_pickup %}Ready for pickup{% else %}Out for delivery{% endif %}</div>
+                    </div>
+                  </div>
+                  <div class="portal-track-step {% if tr_step >= 4 %}is-done{% endif %}">
+                    <div class="portal-track-step-dot">{% if tr_step >= 4 %}✓{% else %}4{% endif %}</div>
+                    <div>
+                      <div class="portal-track-step-label">{% if tr_is_pickup %}Picked up{% else %}Delivered{% endif %}</div>
+                    </div>
+                  </div>
+                {% endif %}
+              </div>
+            </div>
+
+            <!-- 2. Courier Tracking & Scan History Timeline -->
+            <div class="portal-track-card">
+              <div class="portal-track-card-header">
+                <div>
+                  <h3 class="portal-track-card-title">Courier &amp; Shipment Tracking</h3>
+                  <p class="portal-track-status-sub" style="margin-top:2px;">Live carrier reference and delivery scan updates</p>
+                </div>
+              </div>
+
+              <div data-track-shipments-body>
+                {% if tr_is_pickup %}
+                  <div class="portal-track-shipment-box" style="background:#F0FDF4; border-color:#BBF7D0;">
+                    <div style="font-size:15px; font-weight:700; color:#166534;">🏬 Local Store Pickup</div>
+                    {% if order.fulfillments.first.location %}
+                      <div style="font-size:13.5px; color:#15803D; margin-top:4px;"><strong>Location:</strong> {{ order.fulfillments.first.location.name | escape }}</div>
+                      {% if order.fulfillments.first.location.address %}
+                        <div style="font-size:13px; color:#166534; margin-top:2px;">{{ order.fulfillments.first.location.address.address1 | escape }}{% if order.fulfillments.first.location.address.city %}, {{ order.fulfillments.first.location.address.city | escape }}{% endif %}</div>
+                      {% endif %}
+                    {% endif %}
+                  </div>
+                {% elsif tr_number != blank or tr_company != blank or order.fulfillment_status == 'fulfilled' or order.fulfillment_status == 'partial' %}
+                  <div class="portal-track-shipment-box">
+                    <div class="portal-track-shipment-head">
+                      <div>
+                        <div style="font-size:11.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--portal-gold-dark);">Courier Shipment</div>
+                        <div style="font-size:15px; font-weight:600; color:var(--portal-text); margin-top:2px;">
+                          🚚 {{ tr_company | default: order.shipping_methods.first.title | default: "Assigned Courier" | escape }}
+                        </div>
+                      </div>
+                      <span class="portal-status-pill fulfilled">● {{ tr_badge }}</span>
+                    </div>
+
+                    {% if tr_number != blank or tr_url != blank %}
+                      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+                        {% if tr_number != blank %}
+                          <div class="portal-track-number-pill">
+                            <span style="font-family:var(--portal-font-modern); font-size:11.5px; font-weight:600; color:var(--portal-text-muted); text-transform:uppercase;">Tracking #</span>
+                            <span>{{ tr_number | escape }}</span>
+                            <button type="button" class="portal-track-copy-btn portal-btn-copy-tracking" data-tracking-number="{{ tr_number | escape }}" onclick="if(window.copyPortalTrackingNumber){window.copyPortalTrackingNumber('{{ tr_number | escape }}', this);} return false;">Copy</button>
+                          </div>
+                        {% endif %}
+                        {% if tr_url != blank %}
+                          {% unless tr_url contains '/orders/' %}
+                            <a href="{{ tr_url }}" target="_blank" rel="noopener noreferrer" class="portal-btn-sm" style="color:var(--portal-primary); font-weight:600;">
+                              Track on {{ tr_company | default: "Carrier Site" | escape }} ↗
+                            </a>
+                          {% endunless %}
+                        {% endif %}
+                      </div>
+                    {% endif %}
+
+                    <div style="margin-top:12px; padding-top:12px; border-top:1px dashed var(--portal-border);">
+                      <div style="font-size:11.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--portal-gold-dark); margin-bottom:8px;">
+                        Courier Scan &amp; Shipment Updates
+                      </div>
+                      <ul class="portal-track-timeline">
+                        <li class="portal-track-event is-latest">
+                          <div class="portal-track-event-title">Dispatched via {{ tr_company | default: "Courier Partner" | escape }}</div>
+                          <div class="portal-track-event-msg">
+                            {% if tr_number != blank %}Tracking number {{ tr_number | escape }} has been assigned to your package.{% else %}Your order has been fulfilled and dispatched.{% endif %}
+                          </div>
+                          {% if tr_shipped_at != blank %}
+                            <div class="portal-track-event-meta"><span>🕒 {{ tr_shipped_at }}</span></div>
+                          {% endif %}
+                        </li>
+                        <li class="portal-track-event">
+                          <div class="portal-track-event-title">Order Confirmed</div>
+                          <div class="portal-track-event-msg">Order {{ order.name | escape }} was confirmed and queued for packing.</div>
+                          <div class="portal-track-event-meta"><span>🕒 {{ order.created_at | date: "%b %d, %Y at %I:%M %p" }}</span></div>
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                {% else %}
+                  <div class="portal-track-shipment-box">
+                    <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
+                      <span style="font-size:20px;">📦</span>
+                      <div>
+                        <div style="font-size:14.5px; font-weight:600; color:var(--portal-text);">Preparing Shipment</div>
+                        <div style="font-size:13px; color:var(--portal-text-muted);">Tracking number and courier scan updates will appear automatically once your order is dispatched.</div>
+                      </div>
+                    </div>
+                    <div style="margin-top:12px; padding-top:12px; border-top:1px dashed var(--portal-border);">
+                      <div style="font-size:11.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--portal-gold-dark); margin-bottom:8px;">
+                        Order Timeline
+                      </div>
+                      <ul class="portal-track-timeline">
+                        {% if order.cancelled %}
+                          <li class="portal-track-event is-latest">
+                            <div class="portal-track-event-title">Order Cancelled</div>
+                            <div class="portal-track-event-msg">{{ order.cancel_reason_label | default: "Order was cancelled." | escape }}</div>
+                            {% if order.cancelled_at %}<div class="portal-track-event-meta"><span>🕒 {{ order.cancelled_at | date: "%b %d, %Y at %I:%M %p" }}</span></div>{% endif %}
+                          </li>
+                        {% endif %}
+                        <li class="portal-track-event{% unless order.cancelled %} is-latest{% endunless %}">
+                          <div class="portal-track-event-title">Order Confirmed</div>
+                          <div class="portal-track-event-msg">We received your order {{ order.name | escape }} and notified our fulfillment team.</div>
+                          <div class="portal-track-event-meta"><span>🕒 {{ order.created_at | date: "%b %d, %Y at %I:%M %p" }}</span></div>
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                {% endif %}
+              </div>
+            </div>
+
+            <!-- 3. Order Details (Shopify Default 2x2 Grid) -->
+            <div class="portal-track-card">
+              <div class="portal-track-card-header" style="margin-bottom:16px;">
+                <h3 class="portal-track-card-title">Order Details</h3>
+              </div>
+              <div class="portal-track-details-grid">
+                <div>
+                  <div class="portal-track-detail-label">Contact Information</div>
+                  <div class="portal-track-detail-val">
+                    <div>{{ order.email | default: customer.email | escape }}</div>
+                    {% if order.phone != blank or order.shipping_address.phone != blank or customer.phone != blank %}
+                      <div style="color:var(--portal-text-muted); margin-top:2px;">
+                        {{ order.phone | default: order.shipping_address.phone | default: customer.phone | escape }}
+                      </div>
+                    {% endif %}
+                  </div>
+                </div>
+
+                <div>
+                  <div class="portal-track-detail-label">Payment</div>
+                  <div class="portal-track-detail-val">
+                    <div><strong>{{ order.financial_status_label | default: order.financial_status | capitalize | escape }}</strong> &mdash; <span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ order_total }}">{{ curr_symbol }}{{ order_total }}</span></div>
+                    <div style="color:var(--portal-text-muted); margin-top:2px;" data-track-payment-gateway>
+                      {% if order.transactions.size > 0 %}
+                        {{ order.transactions.first.gateway_display_name | default: "Online Payment" | escape }}
+                      {% else %}
+                        Online Payment
+                      {% endif %}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="portal-track-detail-label">Shipping Address</div>
+                  <div class="portal-track-detail-val" style="color:var(--portal-text-muted);">
+                    {% if order.shipping_address %}
+                      <strong style="color:var(--portal-text);">{{ order.shipping_address.name | default: customer.name | escape }}</strong><br/>
+                      {% if order.shipping_address.company != blank %}{{ order.shipping_address.company | escape }}<br/>{% endif %}
+                      {{ order.shipping_address.address1 | escape }}<br/>
+                      {% if order.shipping_address.address2 != blank %}{{ order.shipping_address.address2 | escape }}<br/>{% endif %}
+                      {{ order.shipping_address.city | escape }}{% if order.shipping_address.province != blank %}, {{ order.shipping_address.province | escape }}{% endif %} {{ order.shipping_address.zip | escape }}<br/>
+                      {{ order.shipping_address.country | escape }}
+                    {% else %}
+                      No physical shipping address recorded
+                    {% endif %}
+                  </div>
+                </div>
+
+                <div>
+                  <div class="portal-track-detail-label">Billing Address</div>
+                  <div class="portal-track-detail-val" style="color:var(--portal-text-muted);">
+                    {% if order.billing_address %}
+                      <strong style="color:var(--portal-text);">{{ order.billing_address.name | default: customer.name | escape }}</strong><br/>
+                      {% if order.billing_address.company != blank %}{{ order.billing_address.company | escape }}<br/>{% endif %}
+                      {{ order.billing_address.address1 | escape }}<br/>
+                      {% if order.billing_address.address2 != blank %}{{ order.billing_address.address2 | escape }}<br/>{% endif %}
+                      {{ order.billing_address.city | escape }}{% if order.billing_address.province != blank %}, {{ order.billing_address.province | escape }}{% endif %} {{ order.billing_address.zip | escape }}<br/>
+                      {{ order.billing_address.country | escape }}
+                    {% else %}
+                      Same as shipping address
+                    {% endif %}
+                  </div>
+                </div>
+
+                <div style="grid-column: 1 / -1; padding-top:10px; border-top:1px solid var(--portal-border-light);">
+                  <div class="portal-track-detail-label">Shipping Method</div>
+                  <div class="portal-track-detail-val">
+                    {{ order.shipping_methods.first.title | default: "Standard Delivery" | escape }}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Sidebar: Shopify-Default Order Summary -->
+          <div class="portal-track-col">
+            <div class="portal-track-card">
+              <div class="portal-track-card-header" style="margin-bottom:10px;">
+                <h3 class="portal-track-card-title">Order Summary</h3>
+                <span style="font-size:12.5px; color:var(--portal-text-muted);">{{ order.line_items.size }} item{% if order.line_items.size != 1 %}s{% endif %}</span>
+              </div>
+
+              <div>
+                {% for line in order.line_items limit: 50 %}
+                  {% if line.final_line_price_set.presentment_money.amount != blank %}
+                    {% assign tr_line_sub = line.final_line_price_set.presentment_money.amount %}
+                  {% elsif line.original_line_price_set.presentment_money.amount != blank %}
+                    {% assign tr_line_sub = line.original_line_price_set.presentment_money.amount %}
+                  {% elsif line.final_line_price != blank %}
+                    {% assign tr_line_sub = line.final_line_price | money_without_currency %}
+                  {% else %}
+                    {% assign tr_line_sub = line.price | money_without_currency %}
+                  {% endif %}
+                  <div class="portal-track-summary-item">
+                    <div style="display:flex; align-items:center; gap:12px; min-width:0;">
+                      <div class="portal-track-thumb-wrap">
+                        {% if line.image %}
+                          <img src="{{ line.image | image_url: width: 120 }}" alt="{{ line.title | escape }}" loading="lazy" />
+                        {% else %}
+                          <span style="font-size:20px;">📦</span>
+                        {% endif %}
+                        <span class="portal-track-qty-badge">{{ line.quantity }}</span>
+                      </div>
+                      <div style="min-width:0;">
+                        <div style="font-size:14px; font-weight:600; color:var(--portal-text); line-height:1.35; word-break:break-word;">
+                          {{ line.title | escape }}
+                        </div>
+                        {% if line.variant_title and line.variant_title != 'Default Title' %}
+                          <div style="font-size:12px; color:var(--portal-text-muted); margin-top:2px;">
+                            {{ line.variant_title | escape }}
+                          </div>
+                        {% endif %}
+                      </div>
+                    </div>
+                    <div class="portal-order-total-price" style="font-size:14px; font-weight:600; color:var(--portal-text); white-space:nowrap;" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ tr_line_sub }}">
+                      {{ curr_symbol }}{{ tr_line_sub }}
+                    </div>
+                  </div>
+                {% endfor %}
+              </div>
+
+              <div class="portal-track-summary-totals">
+                <div class="portal-track-summary-row">
+                  <span>Subtotal</span>
+                  <span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ calc_subtotal }}">{{ curr_symbol }}{{ calc_subtotal }}</span>
+                </div>
+                {% if calc_discounts != "0.00" and calc_discounts != "0" %}
+                  <div class="portal-track-summary-row" style="color:#166534;">
+                    <span>Discounts</span>
+                    <span>-{{ curr_symbol }}{{ calc_discounts }}</span>
+                  </div>
+                {% endif %}
+                <div class="portal-track-summary-row">
+                  <span>Shipping</span>
+                  <span>{% if calc_shipping != "0.00" and calc_shipping != "0" %}{{ curr_symbol }}{{ calc_shipping }}{% else %}Free{% endif %}</span>
+                </div>
+                <div class="portal-track-summary-row">
+                  <span>Taxes</span>
+                  <span>{% if calc_tax != "0.00" and calc_tax != "0" %}{{ curr_symbol }}{{ calc_tax }}{% else %}Included{% endif %}</span>
+                </div>
+                <div class="portal-track-summary-grand">
+                  <span style="font-size:15px;">Total <span style="font-size:11.5px; font-weight:500; color:var(--portal-text-muted);">({{ order_curr }})</span></span>
+                  <span class="portal-order-total-price" style="font-family:var(--portal-heading-font); font-size:23px; font-weight:400; color:var(--portal-primary);" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ order_total }}">
+                    {{ curr_symbol }}{{ order_total }}
+                  </span>
+                </div>
+              </div>
+
+              <div style="margin-top:16px; padding-top:14px; border-top:1px dashed var(--portal-border); display:flex; flex-direction:column; gap:8px;">
+                <button type="button" class="portal-button-secondary portal-btn-view-invoice" onclick="if(window.openOrderInvoice){window.openOrderInvoice(this);} return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="width:100%; justify-content:center; font-size:13px; padding:9px 14px; cursor:pointer;">
+                  📄 Open Tax Invoice &amp; Receipt
+                </button>
+                ${safeSupportUrl ? `<a href="${safeSupportUrl}" target="_blank" rel="noopener" class="portal-button-secondary" style="width:100%; justify-content:center; font-size:13px; padding:9px 14px;">💬 Need Help? Contact Support</a>` : ""}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     {% endfor %}
     </div>
   {% endif %}
 </div>`;
 }
 
-function renderAddressesPanel(config: any, pathPrefix: string) {
+function renderAddressesPanel(config: any, pathPrefix: string, appSettings: any = {}) {
   const addressTitle = escapeHtml(config?.customAddressTitle || "Saved Shipping Addresses");
   const addressSub = escapeHtml(config?.customAddressSubtitle || "Manage your verified shipping destinations and primary delivery address.");
-  return `<div class="portal-panel">
-  <div class="portal-panel-header">
-    <div>
-      <h2 class="portal-pane-title">${addressTitle}</h2>
-      <p class="portal-pane-subtitle">${addressSub}</p>
-    </div>
-    <button type="button" class="portal-button" id="portal-open-add-address-btn" onclick="var box=document.getElementById('portal-add-address-box'); if(box){ box.style.setProperty('display','block','important'); } this.style.setProperty('display','none','important'); if(window.openAddAddress){ window.openAddAddress(event); }" style="cursor: pointer;">
-      + Add New Address
-    </button>
-  </div>
-  <hr class="portal-divider" />
-
-  <!-- Add New Address Form -->
-  <div id="portal-add-address-box" style="display:none; margin-bottom:32px; padding:28px; border:1px solid var(--portal-gold-border); border-radius:var(--portal-radius); background:#FAF7F2;">
-    <h3 style="margin:0 0 20px; font-size:22px; font-family:var(--portal-heading-font);">Add New Shipping Address</h3>
-    <form method="post" action="{{ localized_proxy_path }}?tab=addresses" class="portal-ajax-form">
-      <input type="hidden" name="action_type" value="create_address" />
-      <div class="portal-form-grid">
-        <div class="portal-form-group">
-          <label>First Name</label>
-          <input type="text" name="first_name" value="{{ customer.first_name | escape }}" class="portal-input" placeholder="First Name" />
-        </div>
-        <div class="portal-form-group">
-          <label>Last Name</label>
-          <input type="text" name="last_name" value="{{ customer.last_name | escape }}" class="portal-input" placeholder="Last Name" />
-        </div>
-        <div class="portal-form-group portal-span-2">
-          <label>Company / Apartment Suite (Optional)</label>
-          <input type="text" name="company" placeholder="Apartment / Villa / Suite / Business" class="portal-input" />
-        </div>
-        <div class="portal-form-group portal-span-2">
-          <label>Street Address *</label>
-          <input type="text" name="address1" required placeholder="Street address or P.O. Box" class="portal-input" />
-        </div>
-        <div class="portal-form-group portal-span-2">
-          <label>Apartment, suite, unit (Optional)</label>
-          <input type="text" name="address2" placeholder="Apartment, suite, unit, building, floor" class="portal-input" />
-        </div>
-        <div class="portal-form-group">
-          <label>City *</label>
-          <input type="text" name="city" required class="portal-input" placeholder="City" />
-        </div>
-        <div class="portal-form-group">
-          <label>State / Province</label>
-          <input type="text" name="province" class="portal-input" placeholder="State / Province / Region" />
-        </div>
-        <div class="portal-form-group">
-          <label>Postal / ZIP Code *</label>
-          <input type="text" name="zip" required class="portal-input" placeholder="Postal / ZIP Code" />
-        </div>
-        <div class="portal-form-group">
-          <label>Country *</label>
-          <select name="country" id="address_country_new" class="portal-input" required>
-            {{ all_country_option_tags }}
-          </select>
-        </div>
-        <div class="portal-form-group portal-span-2">
-          <label for="address_phone_new">Recipient Contact Phone</label>
-          <div class="portal-phone-group" data-country-code="{{ customer.default_address.country_code | default: localization.country.iso_code | escape }}" data-currency="{{ shop.currency | escape }}">
-            <select id="address_phone_country_new" name="phone_country_code" class="portal-input portal-country-code-select" aria-label="Country dial code">
-              ${renderCountryCodeOptionsHtml()}
-            </select>
-            <input type="tel" id="address_phone_new" name="phone" placeholder="Phone number" class="portal-input portal-phone-input" autocomplete="tel-national" />
-          </div>
-        </div>
-        <div class="portal-form-group portal-span-2">
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input type="checkbox" name="is_default" value="true" />
-            <span style="font-size:14px;">Set as my default shipping address</span>
-          </label>
-        </div>
-      </div>
-      <div class="portal-form-actions">
-        <button type="submit" class="portal-button">Save Shipping Address</button>
-        <button type="button" class="portal-button-secondary" id="portal-close-add-address-btn" onclick="var box=document.getElementById('portal-add-address-box'); if(box){ box.style.setProperty('display','none','important'); } var b=document.getElementById('portal-open-add-address-btn'); if(b){ b.style.setProperty('display','inline-flex','important'); } if(window.closeAddAddress){ window.closeAddAddress(event); }" style="cursor: pointer;">Cancel</button>
-      </div>
-    </form>
-  </div>
-
-  <!-- Address Cards Grid -->
-  {% if customer.addresses.size == 0 %}
-    <div style="text-align:center; padding:56px 24px; background:#FAF7F2; border:1px dashed var(--portal-gold-border); border-radius:var(--portal-radius);">
-      <div style="font-size:48px; margin-bottom:12px;">📍</div>
-      <h3 style="font-family:var(--portal-heading-font); font-size:26px; margin:0 0 8px; font-weight:400;">No Shipping Addresses Saved</h3>
-      <p class="portal-pane-subtitle" style="max-width:420px; margin:0 auto 24px;">
-        ${addressSub}
-      </p>
-    </div>
-  {% else %}
-    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:20px;">
-      {% for address in customer.addresses %}
+  const reqFields = appSettings?.address?.fields || {};
+  const reqFirst = reqFields.firstName === true;
+  const reqLast = reqFields.lastName === true;
+  const reqCompany = reqFields.company === true;
+  const reqAddress = reqFields.address !== false;
+  const reqApt = reqFields.apartment === true;
+  const reqCity = reqFields.city !== false;
+  const reqZip = reqFields.zip !== false;
+  const reqPhone = reqFields.phone === true;
+  const addressCardHtml = `
         <article class="portal-order-card" id="addr-card-{{ address.id }}" style="margin-bottom:0; display:flex; flex-direction:column; justify-content:space-between;">
           <div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
               <span style="font-family:var(--portal-font-editorial); font-size:20px; font-weight:600; color:var(--portal-text);">
                 {{ address.name | default: "Shipping Address" | escape }}
               </span>
-              {% if address == customer.default_address %}
+              {% if is_default_addr %}
                 <span class="portal-status-pill fulfilled" style="font-size:11px;">✦ Default</span>
               {% endif %}
             </div>
@@ -4110,7 +5950,7 @@ function renderAddressesPanel(config: any, pathPrefix: string) {
 
           <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:20px; padding-top:14px; border-top:1px solid var(--portal-border-light);">
             <button type="button" class="portal-btn-sm portal-btn-edit-addr" data-id="{{ address.id }}" onclick="var f=document.getElementById('addr-edit-form-{{ address.id }}'); if(f){ var isH=f.style.display==='none'||!f.style.display; f.style.setProperty('display',isH?'block':'none','important'); } if(window.toggleEditAddress){ window.toggleEditAddress('{{ address.id }}',event); }">✏️ Edit</button>
-            {% unless address == customer.default_address %}
+            {% unless is_default_addr %}
               <form method="post" action="{{ localized_proxy_path }}?tab=addresses" style="display:inline;">
                 <input type="hidden" name="action_type" value="set_default_address" />
                 <input type="hidden" name="address_id" value="{{ address.id }}" />
@@ -4175,11 +6015,11 @@ function renderAddressesPanel(config: any, pathPrefix: string) {
                     <input type="tel" name="phone" value="{{ address.phone | escape }}" placeholder="Phone number" class="portal-input portal-phone-input" autocomplete="tel-national" />
                   </div>
                 </div>
-                {% unless address == customer.default_address %}
+                {% unless is_default_addr %}
                   <div class="portal-form-group portal-span-2">
-                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                    <label class="portal-checkbox-label">
                       <input type="checkbox" name="is_default" value="true" />
-                      <span style="font-size:14px;">Set as my primary delivery address</span>
+                      <span>Set as my primary delivery address</span>
                     </label>
                   </div>
                 {% endunless %}
@@ -4190,7 +6030,119 @@ function renderAddressesPanel(config: any, pathPrefix: string) {
               </div>
             </form>
           </div>
-        </article>
+        </article>`;
+  return `<div class="portal-panel">
+  <div class="portal-panel-header">
+    <div>
+      <h2 class="portal-pane-title">${addressTitle}</h2>
+      <p class="portal-pane-subtitle">${addressSub}</p>
+    </div>
+    <button type="button" class="portal-button" id="portal-open-add-address-btn" onclick="var box=document.getElementById('portal-add-address-box'); if(box){ box.style.setProperty('display','block','important'); } this.style.setProperty('display','none','important'); if(window.openAddAddress){ window.openAddAddress(event); }" style="cursor: pointer;">
+      + Add New Address
+    </button>
+  </div>
+  <hr class="portal-divider" />
+
+  <!-- Add New Address Form -->
+  <div id="portal-add-address-box" style="display:none; margin-bottom:32px; padding:28px; border:1px solid var(--portal-border); border-radius:var(--portal-radius); background:var(--portal-foreground);">
+    <h3 style="margin:0 0 20px; font-size:22px; font-family:var(--portal-heading-font);">Add New Shipping Address</h3>
+    <form method="post" action="{{ localized_proxy_path }}?tab=addresses" class="portal-ajax-form">
+      <input type="hidden" name="action_type" value="create_address" />
+      <div class="portal-form-grid">
+        <div class="portal-form-group">
+          <label>First Name${reqFirst ? " *" : ""}</label>
+          <input type="text" name="first_name" value="{{ customer.first_name | escape }}"${reqFirst ? " required" : ""} class="portal-input" placeholder="First Name" />
+        </div>
+        <div class="portal-form-group">
+          <label>Last Name${reqLast ? " *" : ""}</label>
+          <input type="text" name="last_name" value="{{ customer.last_name | escape }}"${reqLast ? " required" : ""} class="portal-input" placeholder="Last Name" />
+        </div>
+        <div class="portal-form-group portal-span-2">
+          <label>Company / Apartment Suite${reqCompany ? " *" : " (Optional)"}</label>
+          <input type="text" name="company"${reqCompany ? " required" : ""} placeholder="Apartment / Villa / Suite / Business" class="portal-input" />
+        </div>
+        <div class="portal-form-group portal-span-2">
+          <label>Street Address${reqAddress ? " *" : ""}</label>
+          <input type="text" name="address1"${reqAddress ? " required" : ""} placeholder="Street address or P.O. Box" class="portal-input" />
+        </div>
+        <div class="portal-form-group portal-span-2">
+          <label>Apartment, suite, unit${reqApt ? " *" : " (Optional)"}</label>
+          <input type="text" name="address2"${reqApt ? " required" : ""} placeholder="Apartment, suite, unit, building, floor" class="portal-input" />
+        </div>
+        <div class="portal-form-group">
+          <label>City${reqCity ? " *" : ""}</label>
+          <input type="text" name="city"${reqCity ? " required" : ""} class="portal-input" placeholder="City" />
+        </div>
+        <div class="portal-form-group">
+          <label>State / Province</label>
+          <input type="text" name="province" class="portal-input" placeholder="State / Province / Region" />
+        </div>
+        <div class="portal-form-group">
+          <label>Postal / ZIP Code${reqZip ? " *" : ""}</label>
+          <input type="text" name="zip"${reqZip ? " required" : ""} class="portal-input" placeholder="Postal / ZIP Code" />
+        </div>
+        <div class="portal-form-group">
+          <label>Country *</label>
+          <select name="country" id="address_country_new" class="portal-input" required>
+            {{ all_country_option_tags }}
+          </select>
+        </div>
+        <div class="portal-form-group portal-span-2">
+          <label for="address_phone_new">Recipient Contact Phone${reqPhone ? " *" : ""}</label>
+          <div class="portal-phone-group" data-country-code="{{ customer.default_address.country_code | default: localization.country.iso_code | escape }}" data-currency="{{ shop.currency | escape }}">
+            <select id="address_phone_country_new" name="phone_country_code" class="portal-input portal-country-code-select" aria-label="Country dial code">
+              ${renderCountryCodeOptionsHtml()}
+            </select>
+            <input type="tel" id="address_phone_new" name="phone"${reqPhone ? " required" : ""} placeholder="Phone number" class="portal-input portal-phone-input" autocomplete="tel-national" />
+          </div>
+        </div>
+        <div class="portal-form-group portal-span-2">
+          <label class="portal-checkbox-label">
+            <input type="checkbox" name="is_default" value="true" />
+            <span>Set as my default shipping address</span>
+          </label>
+        </div>
+      </div>
+      <div class="portal-form-actions">
+        <button type="submit" class="portal-button">Save Shipping Address</button>
+        <button type="button" class="portal-button-secondary" id="portal-close-add-address-btn" onclick="var box=document.getElementById('portal-add-address-box'); if(box){ box.style.setProperty('display','none','important'); } var b=document.getElementById('portal-open-add-address-btn'); if(b){ b.style.setProperty('display','inline-flex','important'); } if(window.closeAddAddress){ window.closeAddAddress(event); }" style="cursor: pointer;">Cancel</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Address Cards Grid -->
+  {% if customer.addresses.size == 0 %}
+    <div style="text-align:center; padding:56px 24px; background:var(--portal-foreground); border:1px dashed var(--portal-border); border-radius:var(--portal-radius);">
+      <div style="font-size:48px; margin-bottom:12px;">📍</div>
+      <h3 style="font-family:var(--portal-heading-font); font-size:26px; margin:0 0 8px; font-weight:400;">No Shipping Addresses Saved</h3>
+      <p class="portal-pane-subtitle" style="max-width:420px; margin:0 auto 24px;">
+        ${addressSub}
+      </p>
+    </div>
+  {% else %}
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:20px;">
+      {% assign default_addr_id = customer.default_address.id %}
+      {% for address in customer.addresses %}
+        {% assign is_default_addr = false %}
+        {% if address == customer.default_address %}
+          {% assign is_default_addr = true %}
+        {% elsif default_addr_id != blank and address.id == default_addr_id %}
+          {% assign is_default_addr = true %}
+        {% endif %}
+        {% if is_default_addr %}
+          ${addressCardHtml}
+        {% endif %}
+      {% endfor %}
+      {% for address in customer.addresses %}
+        {% assign is_default_addr = false %}
+        {% if address == customer.default_address %}
+          {% assign is_default_addr = true %}
+        {% elsif default_addr_id != blank and address.id == default_addr_id %}
+          {% assign is_default_addr = true %}
+        {% endif %}
+        {% unless is_default_addr %}
+          ${addressCardHtml}
+        {% endunless %}
       {% endfor %}
     </div>
   {% endif %}
@@ -4250,7 +6202,88 @@ function renderVipRewardsPanel(circleTitle: string, circlePageUrl: string) {
       var loader = document.getElementById("portal-circle-loader");
       var fetched = document.getElementById("portal-circle-fetched-content");
       var frame = document.getElementById("portal-circle-frame");
-      if (!loader) return;
+
+      function reapplyPortalCustomCss(targetFrame) {
+        try {
+          var customStyle = document.getElementById("portal-custom-css");
+          if (!customStyle || !customStyle.textContent.trim()) return;
+          // Move custom CSS to the very end of document.body so it overrides all theme & fetched section <style> tags
+          if (document.body) {
+            document.body.appendChild(customStyle);
+          }
+          // Also inject custom CSS (and portal CSS vars) at the end of same-origin iframe <body> if displayed
+          if (targetFrame) {
+            var injectIntoFrame = function() {
+              try {
+                var fDoc = targetFrame.contentDocument || (targetFrame.contentWindow && targetFrame.contentWindow.document);
+                if (!fDoc || (!fDoc.body && !fDoc.head)) return;
+                var targetParent = fDoc.body || fDoc.head;
+                var existing = fDoc.getElementById("portal-custom-css-iframe");
+                if (!existing) {
+                  existing = fDoc.createElement("style");
+                  existing.id = "portal-custom-css-iframe";
+                }
+                var rootCs = window.getComputedStyle(document.documentElement);
+                var pVar = (rootCs.getPropertyValue("--portal-primary") || "").trim();
+                var navBgVar = (rootCs.getPropertyValue("--portal-nav-active-bg") || pVar).trim();
+                var navTxtVar = (rootCs.getPropertyValue("--portal-nav-active-text") || "#FFFFFF").trim();
+                var varHeader = ":root{--portal-primary:" + (pVar || "#008060") + ";--portal-nav-active-bg:" + (navBgVar || "#008060") + ";--portal-nav-active-text:" + navTxtVar + ";} ";
+                existing.textContent = varHeader + customStyle.textContent;
+                targetParent.appendChild(existing);
+              } catch(e) {}
+            };
+            targetFrame.addEventListener("load", injectIntoFrame);
+            injectIntoFrame();
+            setTimeout(injectIntoFrame, 300);
+          }
+        } catch(e) {}
+      }
+
+      function executeInjectedScripts(container) {
+        try {
+          var loadedSrcs = {};
+          var existingScripts = document.scripts || [];
+          for (var j = 0; j < existingScripts.length; j++) {
+            if (existingScripts[j].src) loadedSrcs[existingScripts[j].src] = true;
+          }
+          var scripts = container.querySelectorAll("script");
+          for (var k = 0; k < scripts.length; k++) {
+            try {
+              var oldScript = scripts[k];
+              var sType = (oldScript.getAttribute("type") || "").trim().toLowerCase();
+              if (sType && sType !== "text/javascript" && sType !== "application/javascript" && sType !== "module") {
+                continue;
+              }
+              var srcAttr = oldScript.getAttribute("src");
+              if (srcAttr) {
+                var absSrc = new URL(srcAttr, window.location.origin).href;
+                if (loadedSrcs[absSrc]) continue;
+                loadedSrcs[absSrc] = true;
+              }
+              var newScript = document.createElement("script");
+              Array.prototype.slice.call(oldScript.attributes).forEach(function(attr) {
+                newScript.setAttribute(attr.name, attr.value);
+              });
+              if (!srcAttr && oldScript.textContent) {
+                newScript.textContent = oldScript.textContent;
+              }
+              if (oldScript.parentNode) {
+                oldScript.parentNode.replaceChild(newScript, oldScript);
+              }
+            } catch(innerErr) {}
+          }
+        } catch(e) {}
+      }
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", function() { reapplyPortalCustomCss(null); });
+      }
+
+      if (!loader) {
+        reapplyPortalCustomCss(null);
+        setTimeout(function() { reapplyPortalCustomCss(null); }, 250);
+        return;
+      }
 
       fetch("{{ market_prefix }}${escapeHtml(targetUrl)}")
         .then(function(res) {
@@ -4292,290 +6325,43 @@ function renderVipRewardsPanel(circleTitle: string, circlePageUrl: string) {
                 firstChild.style.setProperty("margin-top", "0", "important");
                 firstChild.style.setProperty("padding-top", "0", "important");
               }
+              executeInjectedScripts(fetched);
+              reapplyPortalCustomCss(null);
+              setTimeout(function() { reapplyPortalCustomCss(null); }, 250);
               return;
             }
           }
 
           loader.style.display = "none";
-          if (frame) frame.style.display = "block";
+          if (frame) {
+            frame.style.display = "block";
+            reapplyPortalCustomCss(frame);
+          }
         })
         .catch(function() {
           loader.style.display = "none";
-          if (frame) frame.style.display = "block";
+          if (frame) {
+            frame.style.display = "block";
+            reapplyPortalCustomCss(frame);
+          }
         });
     })();
   </script>
 </div>`;
 }
 
-function renderDetailsPanel(config: any, supportUrl: string, pathPrefix: string) {
+function renderDetailsPanel(config: any, supportUrl: string, pathPrefix: string, appSettings: any = {}) {
+  const showEditProfile = appSettings?.general?.editProfile !== false;
   return `<div class="portal-panel">
   <div class="portal-panel-header" style="align-items: center;">
     <div style="display: flex; align-items: center;">
       <h2 class="portal-pane-title" style="margin: 0; line-height: 1.2; position: relative; top: 3px;">Profile Details</h2>
     </div>
-    <button type="button" class="portal-button-secondary portal-btn-edit-profile" id="portal-toggle-edit-profile" onclick="var pView=document.getElementById('portal-profile-view'); var pEdit=document.getElementById('portal-profile-edit'); if(pView) pView.style.setProperty('display','none','important'); if(pEdit) pEdit.style.setProperty('display','block','important'); this.style.setProperty('display','none','important'); var f=document.getElementById('prof_first_name'); if(f){ try{f.focus();}catch(e){} } if(window.showEditProfile){ window.showEditProfile(event); }" style="margin: 0; display: inline-flex; align-items: center; justify-content: center; line-height: 1; cursor: pointer;">
+    ${showEditProfile ? `<button type="button" class="portal-button-secondary portal-btn-edit-profile" id="portal-toggle-edit-profile" onclick="var pView=document.getElementById('portal-profile-view'); var pEdit=document.getElementById('portal-profile-edit'); if(pView) pView.style.setProperty('display','none','important'); if(pEdit) pEdit.style.setProperty('display','block','important'); this.style.setProperty('display','none','important'); var f=document.getElementById('prof_first_name'); if(f){ try{f.focus();}catch(e){} } if(window.showEditProfile){ window.showEditProfile(event); }" style="margin: 0; display: inline-flex; align-items: center; justify-content: center; line-height: 1; cursor: pointer;">
       ✏️ Edit Profile
-    </button>
+    </button>` : ""}
   </div>
   <hr class="portal-divider" />
-
-  <!-- Multi-Market Currency Aggregation & Calculation -->
-  {% assign active_market_curr = cart.currency.iso_code | default: localization.country.currency.iso_code %}
-  {% if active_market_curr == blank or active_market_curr == 'USD' %}
-    {% if market_prefix == '/en-in' %}
-      {% assign active_market_curr = 'INR' %}
-    {% elsif market_prefix == '/en-gb' %}
-      {% assign active_market_curr = 'GBP' %}
-    {% elsif market_prefix == '/en-ca' %}
-      {% assign active_market_curr = 'CAD' %}
-    {% elsif market_prefix == '/en-au' %}
-      {% assign active_market_curr = 'AUD' %}
-    {% else %}
-      {% assign active_market_curr = shop.currency | default: 'USD' %}
-    {% endif %}
-  {% endif %}
-  {% assign active_market_curr = active_market_curr | upcase %}
-  {% assign shop_curr = shop.currency | default: 'USD' | upcase %}
-  {% case shop_curr %}
-    {% when 'INR' %}{% assign shop_sym = '₹' %}
-    {% when 'GBP' %}{% assign shop_sym = '£' %}
-    {% when 'USD' %}{% assign shop_sym = '$' %}
-    {% when 'EUR' %}{% assign shop_sym = '€' %}
-    {% when 'CAD' %}{% assign shop_sym = 'CA$' %}
-    {% when 'AUD' %}{% assign shop_sym = 'AU$' %}
-    {% when 'JPY' %}{% assign shop_sym = '¥' %}
-    {% when 'AED' %}{% assign shop_sym = 'AED ' %}
-    {% when 'SAR' %}{% assign shop_sym = 'SAR ' %}
-    {% else %}{% assign shop_sym = shop_curr | append: ' ' %}
-  {% endcase %}
-
-  {% assign inr_total = 0 %}
-  {% assign inr_count = 0 %}
-  {% assign usd_total = 0 %}
-  {% assign usd_count = 0 %}
-  {% assign gbp_total = 0 %}
-  {% assign gbp_count = 0 %}
-  {% assign eur_total = 0 %}
-  {% assign eur_count = 0 %}
-  {% assign cad_total = 0 %}
-  {% assign cad_count = 0 %}
-  {% assign aud_total = 0 %}
-  {% assign aud_count = 0 %}
-  {% assign aed_total = 0 %}
-  {% assign aed_count = 0 %}
-  {% assign other_total = 0 %}
-  {% assign other_count = 0 %}
-  {% assign other_curr_code = '' %}
-
-  {% assign shop_total_cents = customer.total_spent | default: 0 %}
-  {% assign shop_total_calc = 0 %}
-  {% assign num_currencies = 0 %}
-  {% assign seen_currencies = '' %}
-
-  {% for ord in customer.orders %}
-    {% assign o_curr = ord.total_price_set.presentment_money.currency_code | default: ord.currency %}
-    {% if o_curr == blank %}
-      {% if ord.shipping_address.country_code == 'IN' or ord.billing_address.country_code == 'IN' %}
-        {% assign o_curr = 'INR' %}
-      {% elsif ord.shipping_address.country_code == 'GB' or ord.billing_address.country_code == 'GB' or ord.shipping_address.country_code == 'UK' %}
-        {% assign o_curr = 'GBP' %}
-      {% elsif ord.shipping_address.country_code == 'US' or ord.billing_address.country_code == 'US' %}
-        {% assign o_curr = 'USD' %}
-      {% else %}
-        {% assign o_curr = shop_curr %}
-      {% endif %}
-    {% endif %}
-    {% assign o_curr = o_curr | upcase %}
-
-    {% if ord.total_price_set.presentment_money.amount != blank %}
-      {% assign o_amt = ord.total_price_set.presentment_money.amount | plus: 0 %}
-    {% else %}
-      {% assign o_amt = ord.total_price | money_without_currency | remove: ',' | plus: 0 %}
-    {% endif %}
-
-    {% if ord.total_price_set.shop_money.amount != blank %}
-      {% assign o_shop_amt = ord.total_price_set.shop_money.amount | plus: 0 %}
-      {% assign shop_total_calc = shop_total_calc | plus: o_shop_amt %}
-    {% endif %}
-
-    {% unless seen_currencies contains o_curr %}
-      {% assign seen_currencies = seen_currencies | append: o_curr | append: ',' %}
-      {% assign num_currencies = num_currencies | plus: 1 %}
-    {% endunless %}
-
-    {% case o_curr %}
-      {% when 'INR' %}
-        {% assign inr_total = inr_total | plus: o_amt %}
-        {% assign inr_count = inr_count | plus: 1 %}
-      {% when 'USD' %}
-        {% assign usd_total = usd_total | plus: o_amt %}
-        {% assign usd_count = usd_count | plus: 1 %}
-      {% when 'GBP' %}
-        {% assign gbp_total = gbp_total | plus: o_amt %}
-        {% assign gbp_count = gbp_count | plus: 1 %}
-      {% when 'EUR' %}
-        {% assign eur_total = eur_total | plus: o_amt %}
-        {% assign eur_count = eur_count | plus: 1 %}
-      {% when 'CAD' %}
-        {% assign cad_total = cad_total | plus: o_amt %}
-        {% assign cad_count = cad_count | plus: 1 %}
-      {% when 'AUD' %}
-        {% assign aud_total = aud_total | plus: o_amt %}
-        {% assign aud_count = aud_count | plus: 1 %}
-      {% when 'AED' %}
-        {% assign aed_total = aed_total | plus: o_amt %}
-        {% assign aed_count = aed_count | plus: 1 %}
-      {% else %}
-        {% assign other_total = other_total | plus: o_amt %}
-        {% assign other_count = other_count | plus: 1 %}
-        {% assign other_curr_code = o_curr %}
-    {% endcase %}
-  {% endfor %}
-
-  {% if shop_total_calc > 0 %}
-    {% assign unified_shop_amt = shop_total_calc %}
-  {% elsif shop_total_cents > 0 %}
-    {% assign unified_shop_amt = shop_total_cents | money_without_currency | remove: ',' | plus: 0 %}
-  {% else %}
-    {% assign unified_shop_amt = 0 %}
-  {% endif %}
-
-  <!-- Determine Active Display Currency & Amount -->
-  {% assign disp_curr = active_market_curr %}
-  {% assign disp_amt = 0 %}
-  {% assign disp_sym = '$' %}
-  {% assign disp_sub = 'Total spent' %}
-
-  {% if num_currencies == 0 %}
-    {% assign disp_curr = active_market_curr %}
-    {% assign disp_amt = 0 %}
-    {% case disp_curr %}
-      {% when 'INR' %}{% assign disp_sym = '₹' %}
-      {% when 'GBP' %}{% assign disp_sym = '£' %}
-      {% when 'USD' %}{% assign disp_sym = '$' %}
-      {% when 'EUR' %}{% assign disp_sym = '€' %}
-      {% else %}{% assign disp_sym = disp_curr | append: ' ' %}
-    {% endcase %}
-    {% assign disp_sub = 'No orders yet' %}
-
-  {% elsif num_currencies == 1 %}
-    {% if inr_count > 0 %}
-      {% assign disp_curr = 'INR' %}{% assign disp_sym = '₹' %}{% assign disp_amt = inr_total %}
-    {% elsif usd_count > 0 %}
-      {% assign disp_curr = 'USD' %}{% assign disp_sym = '$' %}{% assign disp_amt = usd_total %}
-    {% elsif gbp_count > 0 %}
-      {% assign disp_curr = 'GBP' %}{% assign disp_sym = '£' %}{% assign disp_amt = gbp_total %}
-    {% elsif eur_count > 0 %}
-      {% assign disp_curr = 'EUR' %}{% assign disp_sym = '€' %}{% assign disp_amt = eur_total %}
-    {% elsif cad_count > 0 %}
-      {% assign disp_curr = 'CAD' %}{% assign disp_sym = 'CA$' %}{% assign disp_amt = cad_total %}
-    {% elsif aud_count > 0 %}
-      {% assign disp_curr = 'AUD' %}{% assign disp_sym = 'AU$' %}{% assign disp_amt = aud_total %}
-    {% elsif aed_count > 0 %}
-      {% assign disp_curr = 'AED' %}{% assign disp_sym = 'AED ' %}{% assign disp_amt = aed_total %}
-    {% else %}
-      {% assign disp_curr = other_curr_code %}{% assign disp_sym = other_curr_code | append: ' ' %}{% assign disp_amt = other_total %}
-    {% endif %}
-    {% assign disp_sub = 'Total spent across ' | append: customer.orders.size | append: ' order' %}
-    {% if customer.orders.size != 1 %}{% assign disp_sub = disp_sub | append: 's' %}{% endif %}
-
-  {% else %}
-    <!-- Multi-Currency User (orders across multiple markets) -->
-    {% if active_market_curr == 'INR' and inr_count > 0 %}
-      {% assign disp_curr = 'INR' %}{% assign disp_sym = '₹' %}{% assign disp_amt = inr_total %}
-      {% assign disp_sub = 'India Market (' | append: inr_count | append: ' order' %}{% if inr_count != 1 %}{% assign disp_sub = disp_sub | append: 's' %}{% endif %}{% assign disp_sub = disp_sub | append: ') • Click pills below for other markets' %}
-    {% elsif active_market_curr == 'USD' and usd_count > 0 %}
-      {% assign disp_curr = 'USD' %}{% assign disp_sym = '$' %}{% assign disp_amt = usd_total %}
-      {% assign disp_sub = 'US Market (' | append: usd_count | append: ' order' %}{% if usd_count != 1 %}{% assign disp_sub = disp_sub | append: 's' %}{% endif %}{% assign disp_sub = disp_sub | append: ') • Click pills below for other markets' %}
-    {% elsif active_market_curr == 'GBP' and gbp_count > 0 %}
-      {% assign disp_curr = 'GBP' %}{% assign disp_sym = '£' %}{% assign disp_amt = gbp_total %}
-      {% assign disp_sub = 'UK Market (' | append: gbp_count | append: ' order' %}{% if gbp_count != 1 %}{% assign disp_sub = disp_sub | append: 's' %}{% endif %}{% assign disp_sub = disp_sub | append: ') • Click pills below for other markets' %}
-    {% elsif inr_count > 0 %}
-      {% assign disp_curr = 'INR' %}{% assign disp_sym = '₹' %}{% assign disp_amt = inr_total %}
-      {% assign disp_sub = 'India Market (' | append: inr_count | append: ' order' %}{% if inr_count != 1 %}{% assign disp_sub = disp_sub | append: 's' %}{% endif %}{% assign disp_sub = disp_sub | append: ') • Click pills below for other markets' %}
-    {% elsif usd_count > 0 %}
-      {% assign disp_curr = 'USD' %}{% assign disp_sym = '$' %}{% assign disp_amt = usd_total %}
-      {% assign disp_sub = 'US Market (' | append: usd_count | append: ' order' %}{% if usd_count != 1 %}{% assign disp_sub = disp_sub | append: 's' %}{% endif %}{% assign disp_sub = disp_sub | append: ') • Click pills below for other markets' %}
-    {% else %}
-      {% assign disp_curr = shop_curr %}{% assign disp_sym = shop_sym %}{% assign disp_amt = unified_shop_amt %}
-      {% assign disp_sub = 'Combined across ' | append: num_currencies | append: ' markets' %}
-    {% endif %}
-  {% endif %}
-
-  <div class="portal-metrics-grid">
-    <div class="portal-metric-card" id="portal-lifetime-card" style="position:relative; display:flex; flex-direction:column; justify-content:space-between;">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-        <div class="portal-metric-label">Lifetime Investment</div>
-        {% if num_currencies > 1 %}
-          <span class="portal-status-pill" style="font-size:10px; padding:2px 7px; background:#F5EFE6; color:#8C6D3B; border:1px solid #DFD0BA; font-weight:700; letter-spacing:0.04em; white-space:nowrap; border-radius:10px;">
-            🌍 Multi-Market ({{ num_currencies }})
-          </span>
-        {% endif %}
-      </div>
-
-      <div class="portal-metric-val portal-total-spent-val" id="portal-total-spent-display" data-currency="{{ disp_curr }}" data-symbol="{{ disp_sym }}" data-amount="{{ disp_amt }}" style="margin:4px 0 2px;">
-        {{ disp_sym }}{{ disp_amt | round: 2 }}
-      </div>
-
-      {% if num_currencies > 1 %}
-        <!-- Interactive Multi-Market Breakdown Switcher -->
-        <div class="portal-market-pills" style="display:flex; flex-wrap:wrap; gap:5px; margin:6px 0 4px;">
-          {% if inr_count > 0 %}
-            <button type="button" class="portal-curr-pill {% if disp_curr == 'INR' %}active{% endif %}" data-currency="INR" data-symbol="₹" data-amount="{{ inr_total }}" data-label="India Market ({{ inr_count }} order{% if inr_count != 1 %}s{% endif %})" style="cursor:pointer; border-radius:12px; font-size:12px; font-weight:600; padding:2px 8px; border:1px solid {% if disp_curr == 'INR' %}var(--portal-primary){% else %}var(--portal-border){% endif %}; background:{% if disp_curr == 'INR' %}var(--portal-primary){% else %}#F8FAFC{% endif %}; color:{% if disp_curr == 'INR' %}#FFFFFF{% else %}var(--portal-text){% endif %}; transition:all 0.15s ease;">
-              🇮🇳 ₹{{ inr_total | round: 2 }}
-            </button>
-          {% endif %}
-          {% if usd_count > 0 %}
-            <button type="button" class="portal-curr-pill {% if disp_curr == 'USD' %}active{% endif %}" data-currency="USD" data-symbol="$" data-amount="{{ usd_total }}" data-label="US Market ({{ usd_count }} order{% if usd_count != 1 %}s{% endif %})" style="cursor:pointer; border-radius:12px; font-size:12px; font-weight:600; padding:2px 8px; border:1px solid {% if disp_curr == 'USD' %}var(--portal-primary){% else %}var(--portal-border){% endif %}; background:{% if disp_curr == 'USD' %}var(--portal-primary){% else %}#F8FAFC{% endif %}; color:{% if disp_curr == 'USD' %}#FFFFFF{% else %}var(--portal-text){% endif %}; transition:all 0.15s ease;">
-              🇺🇸 \${{ usd_total | round: 2 }}
-            </button>
-          {% endif %}
-          {% if gbp_count > 0 %}
-            <button type="button" class="portal-curr-pill {% if disp_curr == 'GBP' %}active{% endif %}" data-currency="GBP" data-symbol="£" data-amount="{{ gbp_total }}" data-label="UK Market ({{ gbp_count }} order{% if gbp_count != 1 %}s{% endif %})" style="cursor:pointer; border-radius:12px; font-size:12px; font-weight:600; padding:2px 8px; border:1px solid {% if disp_curr == 'GBP' %}var(--portal-primary){% else %}var(--portal-border){% endif %}; background:{% if disp_curr == 'GBP' %}var(--portal-primary){% else %}#F8FAFC{% endif %}; color:{% if disp_curr == 'GBP' %}#FFFFFF{% else %}var(--portal-text){% endif %}; transition:all 0.15s ease;">
-              🇬🇧 £{{ gbp_total | round: 2 }}
-            </button>
-          {% endif %}
-          {% if eur_count > 0 %}
-            <button type="button" class="portal-curr-pill {% if disp_curr == 'EUR' %}active{% endif %}" data-currency="EUR" data-symbol="€" data-amount="{{ eur_total }}" data-label="EU Market ({{ eur_count }} order{% if eur_count != 1 %}s{% endif %})" style="cursor:pointer; border-radius:12px; font-size:12px; font-weight:600; padding:2px 8px; border:1px solid {% if disp_curr == 'EUR' %}var(--portal-primary){% else %}var(--portal-border){% endif %}; background:{% if disp_curr == 'EUR' %}var(--portal-primary){% else %}#F8FAFC{% endif %}; color:{% if disp_curr == 'EUR' %}#FFFFFF{% else %}var(--portal-text){% endif %}; transition:all 0.15s ease;">
-              🇪🇺 €{{ eur_total | round: 2 }}
-            </button>
-          {% endif %}
-          {% if cad_count > 0 %}
-            <button type="button" class="portal-curr-pill {% if disp_curr == 'CAD' %}active{% endif %}" data-currency="CAD" data-symbol="CA$" data-amount="{{ cad_total }}" data-label="Canada Market ({{ cad_count }} order{% if cad_count != 1 %}s{% endif %})" style="cursor:pointer; border-radius:12px; font-size:12px; font-weight:600; padding:2px 8px; border:1px solid {% if disp_curr == 'CAD' %}var(--portal-primary){% else %}var(--portal-border){% endif %}; background:{% if disp_curr == 'CAD' %}var(--portal-primary){% else %}#F8FAFC{% endif %}; color:{% if disp_curr == 'CAD' %}#FFFFFF{% else %}var(--portal-text){% endif %}; transition:all 0.15s ease;">
-              🇨🇦 CA\${{ cad_total | round: 2 }}
-            </button>
-          {% endif %}
-          {% if aud_count > 0 %}
-            <button type="button" class="portal-curr-pill {% if disp_curr == 'AUD' %}active{% endif %}" data-currency="AUD" data-symbol="AU$" data-amount="{{ aud_total }}" data-label="Australia Market ({{ aud_count }} order{% if aud_count != 1 %}s{% endif %})" style="cursor:pointer; border-radius:12px; font-size:12px; font-weight:600; padding:2px 8px; border:1px solid {% if disp_curr == 'AUD' %}var(--portal-primary){% else %}var(--portal-border){% endif %}; background:{% if disp_curr == 'AUD' %}var(--portal-primary){% else %}#F8FAFC{% endif %}; color:{% if disp_curr == 'AUD' %}#FFFFFF{% else %}var(--portal-text){% endif %}; transition:all 0.15s ease;">
-              🇦🇺 AU\${{ aud_total | round: 2 }}
-            </button>
-          {% endif %}
-          {% if unified_shop_amt > 0 %}
-            <button type="button" class="portal-curr-pill" data-currency="{{ shop_curr }}" data-symbol="{{ shop_sym }}" data-amount="{{ unified_shop_amt }}" data-label="Combined Base Total ({{ customer.orders.size }} orders)" style="cursor:pointer; border-radius:12px; font-size:12px; font-weight:600; padding:2px 8px; border:1px solid var(--portal-border); background:#F8FAFC; color:var(--portal-text); transition:all 0.15s ease;" title="Combined value converted to store base currency ({{ shop_curr }})">
-              🌐 Combined (~{{ shop_sym }}{{ unified_shop_amt | round: 2 }})
-            </button>
-          {% endif %}
-        </div>
-      {% endif %}
-
-      <div class="portal-metric-sub" id="portal-total-spent-sub">{{ disp_sub }}</div>
-    </div>
-
-    <div class="portal-metric-card">
-      <div class="portal-metric-label">Orders Placed</div>
-      <div class="portal-metric-val">{{ customer.orders.size }}</div>
-      <div class="portal-metric-sub">Total orders</div>
-    </div>
-
-    <div class="portal-metric-card">
-      <div class="portal-metric-label">Primary Destination</div>
-      <div class="portal-metric-val" style="font-size:22px; font-family:var(--portal-font-modern);">
-        {{ customer.default_address.city | default: "No address saved" | escape }}
-      </div>
-      <div class="portal-metric-sub">{{ customer.default_address.country | default: "Default address" | escape }}</div>
-    </div>
-  </div>
 
   <!-- View Mode -->
   <div id="portal-profile-view">
@@ -4639,7 +6425,7 @@ function renderDetailsPanel(config: any, supportUrl: string, pathPrefix: string)
 
 function renderCustomPagePanel(customPage: any) {
   const rawContent = customPage.content || "";
-  const safeContent = sanitizeHtml(rawContent)
+  const safeContent = sanitizeCustomPageHtml(rawContent)
     .replaceAll("{customer.firstName}", "{{ customer.first_name | escape }}")
     .replaceAll("{customer.lastName}", "{{ customer.last_name | escape }}")
     .replaceAll("{customer.fullName}", "{{ customer.name | escape }}")
@@ -4672,26 +6458,6 @@ function renderFallbackCustomPanel(item?: MenuItem) {
   <h2 class="portal-pane-title">${escapeHtml(item?.label || "Account")}</h2>
   <p class="portal-pane-subtitle">This section is being updated.</p>
 </div>`;
-}
-
-function renderPanelLiquid(
-  activeTab: string,
-  menuItems: MenuItem[],
-  circleTitle: string,
-  circlePageUrl: string,
-  pathPrefix: string,
-  config?: any,
-  customPage?: any,
-) {
-  if (activeTab === "orders") return renderOrdersPanel(pathPrefix);
-  if (activeTab === "addresses") return renderAddressesPanel(config, pathPrefix);
-  if (isCircleTab(activeTab, circlePageUrl)) return renderVipRewardsPanel(circleTitle, circlePageUrl);
-  if (activeTab === "details") return renderDetailsPanel(config, "", pathPrefix);
-  if (customPage) return renderCustomPagePanel(customPage);
-  const item = menuItems.find(
-    (entry) => (entry.destination || "").toLowerCase() === activeTab,
-  );
-  return renderFallbackCustomPanel(item);
 }
 
 function renderMenuBadge(destination: string, badgeText?: string | null) {
