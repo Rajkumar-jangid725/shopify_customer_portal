@@ -25,14 +25,21 @@ $env:SHOPIFY_CLI_CLOUDFLARED_PATH="C:\Users\idarv\AppData\Local\shopify-cloudfla
 
 ## 1. Install dependencies
 
-From the repo root:
+Configure your Neon PostgreSQL connection strings in `.env` (copy from `.env.example`):
+
+```env
+DATABASE_URL="postgresql://<user>:<password>@<endpoint>-pooler.<region>.aws.neon.tech/<dbname>?sslmode=require"
+DIRECT_URL="postgresql://<user>:<password>@<endpoint>.<region>.aws.neon.tech/<dbname>?sslmode=require"
+```
+
+Then from the repo root:
 
 ```bash
 npm install
 npm run setup
 ```
 
-`setup` runs Prisma generate + migrate for the local SQLite database used by portal config.
+`setup` runs `prisma generate && prisma migrate deploy` against your PostgreSQL database.
 
 ---
 
