@@ -2,7 +2,9 @@
   "name": "amolih-customer-portal",
   "private": true,
   "scripts": {
-    "build": "remix vite:build",
+    "build": "prisma generate && remix vite:build",
+    "benchmark:proxy": "node scripts/benchmark-proxy.mjs",
+    "test:sanitizer": "node scripts/test-sanitizer.mjs",
     "dev": "shopify app dev",
     "config:link": "shopify app config link",
     "generate": "shopify app generate",
@@ -38,6 +40,7 @@
     "prisma": "^6.4.1",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
+    "sanitize-html": "^2.18.2",
     "vite-tsconfig-paths": "^5.0.1"
   },
   "devDependencies": {
@@ -48,6 +51,7 @@
     "@types/node": "^22.2.0",
     "@types/react": "^18.2.31",
     "@types/react-dom": "^18.2.14",
+    "@types/sanitize-html": "^2.16.2",
     "eslint": "^8.42.0",
     "eslint-config-prettier": "^10.0.1",
     "prettier": "^3.2.4",
