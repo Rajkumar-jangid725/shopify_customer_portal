@@ -3,7 +3,7 @@
 # Partner Organization: 207992452
 
 client_id = "c0ccff5bb4ac3012f4c6d645eca05bb5"
-name = "Amolih-customer-portal"
+name = "Customer Account Portal"
 application_url = "https://example.com"
 embedded = true
 
@@ -11,11 +11,24 @@ embedded = true
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
 scopes = "read_customers,write_customers,read_orders,write_app_proxy"
 
+[auth]
+redirect_urls = [ "https://example.com/api/auth" ]
+
 [webhooks]
 api_version = "2027-01"
 
-[auth]
-redirect_urls = [ "https://example.com/api/auth" ]
+  [[webhooks.subscriptions]]
+  topics = [ "app/uninstalled" ]
+  uri = "/webhooks/app/uninstalled"
+
+  [[webhooks.subscriptions]]
+  topics = [ "app/scopes_update" ]
+  uri = "/webhooks/app/scopes_update"
+
+[webhooks.privacy_compliance]
+customer_data_request_url = "/webhooks/customers/data_request"
+customer_deletion_url = "/webhooks/customers/redact"
+shop_deletion_url = "/webhooks/shop/redact"
 
 [app_proxy]
 url = "/customerdashboard"
@@ -24,3 +37,4 @@ subpath = "customerdashboard"
 
 [build]
 automatically_update_urls_on_dev = true
+include_config_on_deploy = true
