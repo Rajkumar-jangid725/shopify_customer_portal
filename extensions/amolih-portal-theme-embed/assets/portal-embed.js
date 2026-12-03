@@ -1,704 +1,1139 @@
 (function () {
   "use strict";
-  var rootEl = document.getElementById("customer-portal-root");
-  if (!rootEl) return;
-  var shop = rootEl.getAttribute("data-shop") || window.location.hostname;
-  var shouldOverride = rootEl.getAttribute("data-override") === "true";
-  var customAppDomain = rootEl.getAttribute("data-app-domain") || "";
-  var marketPrefix = rootEl.getAttribute("data-market-prefix") || "";
-  var path = window.location.pathname;
+  function initPortalEmbed() {
+    var rootEl = document.getElementById("customer-portal-root");
+    if (!rootEl) return;
+    var portalMode = rootEl.getAttribute("data-mode") || "embed_account";
+    if (portalMode !== "embed_account") return;
+    var shop = rootEl.getAttribute("data-shop") || window.location.hostname;
+    var shouldOverride = rootEl.getAttribute("data-override") === "true";
+    var customAppDomain = rootEl.getAttribute("data-app-domain") || "";
+    var marketPrefix = rootEl.getAttribute("data-market-prefix") || "";
+    var proxyPath = rootEl.getAttribute("data-proxy-path") || (marketPrefix + "/apps/customerdashboard");
+    var path = window.location.pathname;
 
-  if (!marketPrefix) {
-    var match = path.match(/^\/([a-z]{2}(?:-[a-z]{2})?)/i);
-    if (match) marketPrefix = match[0];
-  }
-  var cleanPath = path;
-  if (marketPrefix && cleanPath.startsWith(marketPrefix)) {
-    cleanPath = cleanPath.substring(marketPrefix.length);
-  }
-
-  // Never run on auth/login/register/recover pages or when portal is explicitly disabled
-  var urlParams = new URLSearchParams(window.location.search || "");
-  if (urlParams.get("portal_disabled") === "1" || urlParams.get("default_account") === "1") {
-    return;
-  }
-  if (cleanPath.indexOf("/login") !== -1 || cleanPath.indexOf("/register") !== -1 || cleanPath.indexOf("/recover") !== -1 || cleanPath.indexOf("/reset") !== -1) {
-    return;
-  }
-
-  if (!shouldOverride || (!cleanPath.startsWith("/account") && !cleanPath.includes("/customers/"))) return;
-
-  var isLoggedIn = rootEl.getAttribute("data-logged-in") === "true";
-  if (!isLoggedIn) {
-    // If not logged in on /account, redirect to login
-    window.location.href = marketPrefix + "/account/login?return_to=" + encodeURIComponent(window.location.pathname);
-    return;
-  }
-
-  var customerData = { name: "Customer", email: "", phone: "", ordersCount: 0, totalSpent: "", defaultAddress: null, addresses: [], orders: [] };
-  var scriptTag = document.getElementById("customer-portal-data");
-  if (scriptTag) {
-    try { customerData = JSON.parse(scriptTag.textContent || "{}"); } catch (e) { }
-  }
-
-  function formatOrderPrice(priceStr, currency, symbol) {
-    if (!priceStr) return "";
-    var sym = symbol;
-    if (!sym) {
-      if (currency === "INR") sym = "₹";
-      else if (currency === "GBP") sym = "£";
-      else if (currency === "USD") sym = "$";
-      else if (currency === "EUR") sym = "€";
-      else if (currency === "CAD") sym = "CA$";
-      else if (currency === "AUD") sym = "AU$";
-      else sym = (currency ? currency + " " : "$");
+    if (!marketPrefix) {
+      var match = path.match(/^\/([a-z]{2}(?:-[a-z]{2})?)(?=\/|$)/i);
+      if (match) marketPrefix = match[0];
     }
-    var s = String(priceStr).trim();
-    if (s.indexOf("$") === 0 && sym !== "$") {
-      s = sym + s.substring(1).trim();
+    var cleanPath = path;
+    if (marketPrefix && cleanPath.startsWith(marketPrefix)) {
+      cleanPath = cleanPath.substring(marketPrefix.length);
     }
-    var match = s.match(/^([^0-9]*)([\d,]+(?:\.\d+)?)(.*)$/);
-    if (match) {
-      var prefix = match[1] || sym;
-      var numPart = match[2].replace(/,/g, "");
-      var suffix = match[3] || "";
-      var num = parseFloat(numPart);
-      if (!isNaN(num)) {
-        var locale = "en-US";
-        if (currency === "INR") locale = "en-IN";
-        else if (currency === "GBP") locale = "en-GB";
-        return prefix + num.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + suffix;
+
+    // Never run on auth/login/register/recover pages or when portal is explicitly disabled
+    var urlParams = new URLSearchParams(window.location.search || "");
+    if (urlParams.get("portal_disabled") === "1" || urlParams.get("default_account") === "1") {
+      return;
+    }
+    if (cleanPath.indexOf("/login") !== -1 || cleanPath.indexOf("/register") !== -1 || cleanPath.indexOf("/recover") !== -1 || cleanPath.indexOf("/reset") !== -1) {
+      return;
+    }
+
+    if (!shouldOverride || (!cleanPath.startsWith("/account") && !cleanPath.includes("/customers/"))) return;
+
+    var isLoggedIn = rootEl.getAttribute("data-logged-in") === "true";
+    if (!isLoggedIn) {
+      // If not logged in on /account, redirect to login
+      window.location.href = marketPrefix + "/account/login?return_to=" + encodeURIComponent(window.location.pathname);
+      return;
+    }
+
+    if (rootEl.getAttribute("data-portal-initialized") === "true") return;
+    rootEl.setAttribute("data-portal-initialized", "true");
+
+    var customerData = { name: "Customer", email: "", phone: "", ordersCount: 0, totalSpent: "", defaultAddress: null, addresses: [], orders: [] };
+    var scriptTag = document.getElementById("customer-portal-data");
+    if (scriptTag) {
+      try { customerData = JSON.parse(scriptTag.textContent || "{}"); } catch (e) { }
+    }
+
+    function formatOrderPrice(priceStr, currency, symbol) {
+      if (!priceStr) return "";
+      var sym = symbol;
+      if (!sym) {
+        if (currency === "INR") sym = "₹";
+        else if (currency === "GBP") sym = "£";
+        else if (currency === "USD") sym = "$";
+        else if (currency === "EUR") sym = "€";
+        else if (currency === "CAD") sym = "CA$";
+        else if (currency === "AUD") sym = "AU$";
+        else sym = (currency ? currency + " " : "$");
       }
-    }
-    return s;
-  }
-
-  var portalConfig = {
-    portalTitle: "Customer Portal",
-    primaryColor: "#355E59",
-    sidebarBgColor: "#FBF8F5",
-    textColor: "#1A1A1A",
-    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, sans-serif",
-    baseFontSize: "14px",
-    customCss: "",
-    circleTierTitle: "VIP Tier Progress",
-    welcomeMessage: "Welcome back",
-    supportUrl: "/pages/contact",
-    menuItems: [
-      { label: "My Details", icon: "👤", destination: "details", linkType: "INTERNAL_PAGE", position: 0, isEnabled: true },
-      { label: "Orders History", icon: "🛒", destination: "orders", linkType: "INTERNAL_PAGE", position: 1, isEnabled: true },
-      { label: "VIP Rewards", icon: "🏅", destination: "vip-rewards", linkType: "INTERNAL_PAGE", position: 2, isEnabled: true },
-      { label: "Addresses", icon: "📍", destination: "addresses", linkType: "INTERNAL_PAGE", position: 3, isEnabled: true },
-      { label: "Customer Support", icon: "💬", destination: "/pages/contact", linkType: "SHOPIFY_STORE", position: 4, isEnabled: true }
-    ]
-  };
-
-  try {
-    var cached = localStorage.getItem("portal_config_" + shop);
-    if (cached) portalConfig = Object.assign({}, portalConfig, JSON.parse(cached));
-  } catch (e) { }
-
-  function fetchLatestConfig() {
-    if (!customAppDomain) return;
-    var endpoint = customAppDomain.replace(/\/$/, "") + "/api/portal-config?shop=" + encodeURIComponent(shop);
-    fetch(endpoint).then(function (r) { return r.json(); }).then(function (data) {
-      if (data && data.config) {
-        portalConfig = Object.assign({}, portalConfig, data.config);
-        try { localStorage.setItem("portal_config_" + shop, JSON.stringify(data.config)); } catch (err) { }
-        applyStylesAndConfig();
-        renderPortalUI();
+      var s = String(priceStr).trim();
+      if (s.indexOf("$") === 0 && sym !== "$") {
+        s = sym + s.substring(1).trim();
       }
-    }).catch(function () { });
-  }
-
-  function applyStylesAndConfig() {
-    var s = document.documentElement.style;
-    s.setProperty("--portal-primary", portalConfig.primaryColor || "#355E59");
-    s.setProperty("--portal-sidebar-bg", portalConfig.sidebarBgColor || "#FBF8F5");
-    s.setProperty("--portal-text", portalConfig.textColor || "#1A1A1A");
-
-    // Ensure Google Fonts for Bellefair, Cormorant Garamond, Inter, Open Sans are loaded
-    var fontLinkId = "portal-store-fonts";
-    if (!document.getElementById(fontLinkId)) {
-      var link = document.createElement("link");
-      link.id = fontLinkId;
-      link.rel = "stylesheet";
-      link.href = "https://fonts.googleapis.com/css2?family=Bellefair&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400;1,600&family=Inter:wght@300;400;500;600;700&family=Open+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&display=swap";
-      document.head.appendChild(link);
-    }
-
-    var isInherit = !portalConfig.fontFamily || portalConfig.fontFamily === "inherit" || portalConfig.fontFamily.indexOf("inherit") !== -1;
-    if (isInherit) {
-      s.setProperty("--portal-font-family", "var(--font-body-family, 'Inter', 'Open Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)");
-      s.setProperty("--portal-heading-font", "var(--font-heading-family, 'Bellefair', 'Cormorant Garamond', Garamond, Georgia, serif)");
-    } else {
-      s.setProperty("--portal-font-family", portalConfig.fontFamily);
-      s.setProperty("--portal-heading-font", portalConfig.fontFamily);
-    }
-    s.setProperty("--portal-font-size", portalConfig.baseFontSize || "14px");
-
-    var customCssEl = document.getElementById("portal-portal-custom-css");
-    if (!customCssEl) {
-      customCssEl = document.createElement("style");
-      customCssEl.id = "portal-portal-custom-css";
-      document.head.appendChild(customCssEl);
-    }
-    customCssEl.textContent = portalConfig.customCss || "";
-  }
-
-  var activeTab = "details";
-  var activeInvoiceOrderId = null;
-  var hash = window.location.hash.replace("#", "");
-  if (hash && ["details", "orders", "circle", "addresses"].indexOf(hash) !== -1) {
-    activeTab = hash;
-  } else if (hash && hash.indexOf("invoice-") === 0) {
-    activeTab = "orders";
-    activeInvoiceOrderId = hash.replace("invoice-", "");
-  }
-
-  function renderPortalUI() {
-    [".customer", ".shopify-section-main-account", ".shopify-section-main-addresses", ".shopify-section-main-order", ".account-page", "main > .customer", "#MainContent > .customer"].forEach(function (sel) {
-      document.querySelectorAll(sel).forEach(function (el) { el.style.display = "none"; });
-    });
-
-    var wrap = document.getElementById("portal-portal-wrapper");
-    if (!wrap) {
-      wrap = document.createElement("div");
-      wrap.id = "portal-portal-wrapper";
-      var parent = document.querySelector("main") || document.getElementById("MainContent") || document.body;
-      parent.insertBefore(wrap, parent.firstChild);
-    }
-
-    var items = (portalConfig.menuItems || []).filter(function (i) { return i.isEnabled; });
-    var cur = items.filter(function (i) { return i.destination === activeTab; })[0] || items[0] || { label: "My Account", icon: "👤" };
-
-    var userInitials = (customerData.firstName ? customerData.firstName.charAt(0) : "A") + (customerData.lastName ? customerData.lastName.charAt(0) : "M");
-    userInitials = userInitials.toUpperCase();
-
-    var heroHtml = '<div class="portal-hero-banner">' +
-      '<div>' +
-      '<h1 class="portal-hero-title">' + (customerData.firstName ? esc(portalConfig.welcomeMessage || "Welcome back") + ", " + esc(customerData.firstName) : esc(portalConfig.portalTitle || "Customer Portal Customer Portal")) + '</h1>' +
-      '</div>' +
-      '<div class="portal-avatar-circle" title="' + esc(customerData.name || "") + '">' + userInitials + '</div>' +
-      '</div>';
-
-    wrap.innerHTML = heroHtml +
-      '<div class="portal-portal-layout">' +
-      '<div class="portal-sidebar" id="portal-sidebar">' +
-      '<div class="portal-sidebar-header">' +
-      '<div class="portal-avatar-circle" style="width:38px;height:38px;font-size:16px;">' + userInitials + '</div>' +
-      '<div>' +
-      '<div class="portal-user-name">' + (customerData.firstName ? esc(customerData.firstName) + " " + esc(customerData.lastName || "") : esc(portalConfig.welcomeMessage || "Welcome back")) + '</div>' +
-      '<div class="portal-user-email">' + esc(customerData.email || "") + '</div>' +
-      '</div></div>' +
-      '<ul class="portal-nav-menu">' +
-      items.map(function (item) {
-        var act = activeTab === item.destination ? " portal-active" : "";
-        var badge = item.badgeText ? '<span class="portal-nav-badge ' + esc(item.badgeTone || "info") + '">' + esc(item.badgeText) + '</span>' : '';
-        return '<li><div class="portal-nav-item' + act + '" data-dest="' + esc(item.destination) + '" data-type="' + esc(item.linkType) + '" data-newtab="' + (item.openInNewTab ? "true" : "false") + '">' +
-          '<div class="portal-nav-left"><span class="portal-nav-icon">' + (item.icon || "🔗") + '</span><span class="portal-nav-label">' + esc(item.label) + '</span></div>' + badge + '</div></li>';
-      }).join("") +
-      '</ul>' +
-
-      '<div class="portal-sidebar-footer"><a href="' + marketPrefix + '/account/logout" class="portal-logout-link"><span>🚪</span><span>Sign out</span></a></div></div>' +
-      '<div class="portal-main-content" id="portal-main-pane">' + renderTab() +
-      '<div class="portal-mobile-footer-actions">' +
-      '<div style="text-align:center; padding:6px 0;"><a href="' + marketPrefix + '/account/logout" class="portal-logout-link" style="justify-content:center;"><span>🚪</span><span>Sign out of account</span></a></div>' +
-      '</div>' +
-      '</div></div>';
-
-    bindEvents();
-  }
-
-  function renderTab() {
-    if (activeTab === "details") {
-      var defaultCity = (customerData.defaultAddress && customerData.defaultAddress.city) ? customerData.defaultAddress.city : "No address saved";
-      var defaultCountry = (customerData.defaultAddress && customerData.defaultAddress.country) ? customerData.defaultAddress.country : "Default address";
-
-      var pillsHtml = "";
-      if (customerData.multiCurrency && customerData.currencyBreakdown && customerData.currencyBreakdown.length > 1) {
-        pillsHtml = '<div class="portal-market-pills" style="display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 4px;">';
-        customerData.currencyBreakdown.forEach(function (b) {
-          var isActive = b.currency === customerData.currency;
-          var flag = b.currency === "INR" ? "🇮🇳 " : b.currency === "USD" ? "🇺🇸 " : b.currency === "GBP" ? "🇬🇧 " : b.currency === "EUR" ? "🇪🇺 " : b.currency === "CAD" ? "🇨🇦 " : b.currency === "AUD" ? "🇦🇺 " : "";
-          pillsHtml += '<button type="button" class="portal-curr-pill ' + (isActive ? 'active' : '') + '" data-currency="' + esc(b.currency) + '" data-symbol="' + esc(b.symbol) + '" data-amount="' + b.amount + '" data-label="' + esc(b.label || b.currency) + '" style="cursor:pointer;border-radius:12px;font-size:11px;font-weight:600;padding:2px 8px;border:1px solid ' + (isActive ? 'var(--portal-primary)' : 'var(--portal-border)') + ';background:' + (isActive ? 'var(--portal-primary)' : '#F8FAFC') + ';color:' + (isActive ? '#FFFFFF' : 'var(--portal-text)') + ';transition:all 0.15s ease;">' + flag + esc(b.symbol) + formatOrderPrice(b.amount, b.currency, b.symbol) + '</button>';
-        });
-        pillsHtml += '</div>';
-      }
-
-      return '<div><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:6px;">' +
-        '<div style="display:flex;align-items:center;"><h2 class="portal-pane-title" style="margin:0;line-height:1.2;position:relative;top:3px;">Profile Details</h2></div>' +
-        '<a href="' + marketPrefix + '/account/addresses" class="portal-order-action" style="margin:0;font-size:12px;padding:6px 14px;display:inline-flex;align-items:center;line-height:1;">Manage Locations</a></div><hr class="portal-divider" />' +
-        '<div class="portal-metrics-grid">' +
-        '<div class="portal-metric-card" id="portal-embed-lifetime-card" style="display:flex;flex-direction:column;justify-content:space-between;">' +
-        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">' +
-        '<div class="portal-metric-label">Lifetime Investment</div>' +
-        (customerData.multiCurrency ? '<span class="portal-status-pill" style="font-size:10px;padding:2px 7px;background:#F5EFE6;color:#8C6D3B;border:1px solid #DFD0BA;font-weight:700;border-radius:10px;">🌍 Multi-Market (' + customerData.currenciesCount + ')</span>' : '') +
-        '</div>' +
-        '<div class="portal-metric-val portal-total-spent-val" style="margin:4px 0 2px;">' + formatOrderPrice(customerData.totalSpent, customerData.currency, customerData.currencySymbol) + '</div>' +
-        pillsHtml +
-        '<div class="portal-metric-sub" id="portal-embed-spent-sub">' + (customerData.multiCurrency ? 'Total spent across ' + customerData.currenciesCount + ' markets' : 'Total spent') + '</div></div>' +
-        '<div class="portal-metric-card"><div class="portal-metric-label">Orders Placed</div><div class="portal-metric-val">' + customerData.ordersCount + '</div><div class="portal-metric-sub">Total orders</div></div>' +
-        '<div class="portal-metric-card"><div class="portal-metric-label">Primary Destination</div><div class="portal-metric-val" style="font-size:20px;font-family:var(--portal-font-modern);">' + esc(defaultCity) + '</div><div class="portal-metric-sub">' + esc(defaultCountry) + '</div></div>' +
-        '</div>' +
-        '<div class="portal-profile-grid">' +
-        '<div class="portal-field-group"><label class="portal-label">First Name</label><div class="portal-value-box">' + esc(customerData.firstName || "-") + '</div></div>' +
-        '<div class="portal-field-group"><label class="portal-label">Last Name</label><div class="portal-value-box">' + esc(customerData.lastName || "-") + '</div></div>' +
-        '<div class="portal-field-group full-width"><label class="portal-label">Email Address</label><div class="portal-value-box">' + esc(customerData.email || "-") + '</div></div>' +
-        '<div class="portal-field-group full-width"><label class="portal-label">Contact Phone</label><div class="portal-value-box">' + esc(formatPhoneWithCountryCode(customerData.phone, customerData.defaultAddress && customerData.defaultAddress.country, customerData.currency) || "Not added") + '</div></div>' +
-        '</div></div>';
-    }
-    if (activeTab === "orders") {
-      var orders = customerData.orders || [];
-      if (!orders.length) {
-        return '<div><h2 class="portal-pane-title">Orders History</h2><p class="portal-pane-subtitle">You have not placed any fine jewelry orders yet.</p><hr class="portal-divider" />' +
-          '<div style="text-align:center;padding:48px 20px;background:#FAF7F2;border:1px dashed var(--portal-gold-border);border-radius:var(--portal-radius);">' +
-          '<div style="font-size:42px;margin-bottom:12px;">💎</div>' +
-          '<h3 style="font-family:var(--portal-heading-font);font-size:24px;margin:0 0 8px;font-weight:400;">Your Jewelry Box is Waiting</h3>' +
-          '<p style="color:var(--portal-muted);max-width:400px;margin:0 auto 18px;font-family:var(--portal-font-modern);">Discover our latest handcrafted solitaires, bespoke charms, and customizable fine jewelry.</p>' +
-          '<a href="' + marketPrefix + '/collections/all" class="portal-order-action">Explore Atelier Collection</a></div></div>';
-      }
-
-      // Check if viewing specific invoice
-      if (activeInvoiceOrderId) {
-        var cleanTarget = String(activeInvoiceOrderId).trim();
-        var digitsTarget = cleanTarget.replace(/\D/g, "");
-        var invOrder = orders.filter(function (x) {
-          var xId = String(x.id || "").trim();
-          var xNum = String(x.orderNumber || "").trim();
-          var xName = String(x.name || "").trim();
-          return (xId && (xId === cleanTarget || (digitsTarget && xId.replace(/\D/g, "") === digitsTarget))) ||
-                 (xNum && (xNum === cleanTarget || (digitsTarget && xNum === digitsTarget))) ||
-                 (xName && (xName === cleanTarget || (digitsTarget && xName.replace(/\D/g, "") === digitsTarget)));
-        })[0];
-
-        if (!invOrder) {
-          var idx = parseInt(cleanTarget, 10);
-          if (!isNaN(idx) && orders[idx - 1]) {
-            invOrder = orders[idx - 1];
-          } else if (orders.length === 1) {
-            invOrder = orders[0];
-          }
+      var match = s.match(/^([^0-9]*)([\d,]+(?:\.\d+)?)(.*)$/);
+      if (match) {
+        var prefix = match[1] || sym;
+        var numPart = match[2].replace(/,/g, "");
+        var suffix = match[3] || "";
+        var num = parseFloat(numPart);
+        if (!isNaN(num)) {
+          var locale = "en-US";
+          if (currency === "INR") locale = "en-IN";
+          else if (currency === "GBP") locale = "en-GB";
+          return prefix + num.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + suffix;
         }
+      }
+      return s;
+    }
 
-        if (invOrder) {
-          var fPill = invOrder.fulfillmentStatus === "Fulfilled" ? "fulfilled" : "unfulfilled";
-          var bAddr = invOrder.billingAddress || {};
-          var sAddr = invOrder.shippingAddress || {};
-          var itemsTableHtml = (invOrder.lineItems || []).map(function (it) {
-            return '<tr style="border-bottom:1px solid var(--portal-border-light);">' +
-              '<td style="padding:12px 10px;vertical-align:middle;">' +
-              '<div style="font-family:var(--portal-font-editorial);font-size:15px;font-weight:500;color:var(--portal-text);">' + esc(it.title) + '</div>' +
-              (it.variantTitle ? '<div style="font-size:12px;color:var(--portal-muted);margin-top:2px;">Variant: ' + esc(it.variantTitle) + '</div>' : '') +
-              '</td>' +
-              '<td style="padding:12px 10px;font-size:12px;color:var(--portal-muted);text-align:center;vertical-align:middle;">' + esc(it.sku || "—") + '</td>' +
-              '<td style="padding:12px 10px;text-align:right;vertical-align:middle;">' + esc(it.unitPrice || it.price) + '</td>' +
-              '<td style="padding:12px 10px;font-weight:600;text-align:center;vertical-align:middle;">' + it.quantity + '</td>' +
-              '<td style="padding:12px 10px;font-weight:600;color:var(--portal-primary);text-align:right;vertical-align:middle;">' + esc(it.lineTotal || it.price) + '</td>' +
-              '</tr>';
-          }).join("");
+    var portalConfig = {
+      portalTitle: "Customer Portal",
+      primaryColor: "#355E59",
+      sidebarBgColor: "#FBF8F5",
+      textColor: "#1A1A1A",
+      fontFamily: "Inter, -apple-system, BlinkMacSystemFont, sans-serif",
+      baseFontSize: "14px",
+      customCss: "",
+      circleTierTitle: "VIP Tier Progress",
+      welcomeMessage: "Welcome back",
+      supportUrl: "/pages/contact",
+      menuItems: [
+        { label: "My Details", icon: "👤", destination: "details", linkType: "INTERNAL_PAGE", position: 0, isEnabled: true },
+        { label: "Orders History", icon: "🛒", destination: "orders", linkType: "INTERNAL_PAGE", position: 1, isEnabled: true },
+        { label: "VIP Rewards", icon: "🏅", destination: "vip-rewards", linkType: "INTERNAL_PAGE", position: 2, isEnabled: true },
+        { label: "Addresses", icon: "📍", destination: "addresses", linkType: "INTERNAL_PAGE", position: 3, isEnabled: true },
+        { label: "Customer Support", icon: "💬", destination: "/pages/contact", linkType: "SHOPIFY_STORE", position: 4, isEnabled: true }
+      ]
+    };
 
-          var trackLink = invOrder.statusUrl ? '<a href="' + invOrder.statusUrl + '" target="_blank" rel="noopener" class="portal-order-action" style="margin-top:0;background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);font-size:12px;padding:6px 14px;">🚚 Track Courier ↗</a>' : '';
+    try {
+      var cached = localStorage.getItem("portal_config_" + shop);
+      if (cached) portalConfig = Object.assign({}, portalConfig, JSON.parse(cached));
+    } catch (e) { }
 
-          return '<div class="portal-order-invoice-detail is-active">' +
-            '<div class="portal-invoice-nav-bar" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:10px;">' +
-            '<button type="button" class="portal-order-action portal-embed-back-orders" style="background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);margin-top:0;font-size:12px;padding:7px 16px;font-weight:600;cursor:pointer;">← Back to All Orders</button>' +
-            '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-            '<button type="button" class="portal-order-action portal-embed-print-invoice" style="margin-top:0;font-size:12px;padding:7px 16px;font-weight:600;cursor:pointer;">🖨️ Download / Print Invoice</button>' +
-            trackLink +
-            '</div></div>' +
+    var embedScopedCustomCss = "";
 
-            '<div class="portal-invoice-paper" id="portal-embed-invoice-doc" data-order-name="' + esc(invOrder.name || "#" + invOrder.orderNumber) + '" style="background:#FFFFFF;border:1px solid var(--portal-border);border-radius:var(--portal-radius);padding:22px 20px;box-shadow:var(--portal-shadow);">' +
-            '<!-- Header -->' +
-            '<div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:18px;padding-bottom:20px;border-bottom:1px solid var(--portal-gold-border);">' +
-            '<div>' +
-            '<div style="font-family:var(--portal-heading-font);font-size:30px;color:var(--portal-primary);letter-spacing:0.06em;line-height:1.1;">' + esc(portalConfig.portalTitle || "OFFICIAL INVOICE") + '</div>' +
-            '<div style="font-size:12px;color:var(--portal-muted);margin-top:4px;font-weight:500;">Official Tax Invoice & Order Receipt</div>' +
-            '</div>' +
-            '<div style="text-align:right;">' +
-            '<div style="display:inline-block;background:#FAF7F2;border:1px solid var(--portal-gold-border);padding:4px 10px;border-radius:6px;font-size:11px;font-weight:700;color:var(--portal-gold-dark);text-transform:uppercase;letter-spacing:0.08em;margin-bottom:6px;">Tax Invoice</div>' +
-            '<div style="font-family:var(--portal-heading-font);font-size:24px;color:var(--portal-text);line-height:1.15;">' + esc(invOrder.name || "#" + invOrder.orderNumber) + '</div>' +
-            '<div style="font-size:12px;color:var(--portal-muted);margin-top:4px;">Placed on ' + esc(invOrder.createdAt || "") + '</div>' +
-            '<div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px;">' +
-            '<span class="portal-status-pill ' + (invOrder.financialStatus === "Paid" ? "paid" : "unfulfilled") + '">● ' + esc(invOrder.financialStatus || "Paid") + '</span>' +
-            '<span class="portal-status-pill ' + fPill + '">● ' + esc(invOrder.fulfillmentStatus || "Processing") + '</span>' +
-            '</div></div></div>' +
+    function fetchLatestConfig() {
+      var endpoints = [];
+      if (proxyPath) {
+        endpoints.push(proxyPath + "?portal_action=portal_config");
+      }
+      if (customAppDomain) {
+        endpoints.push(customAppDomain.replace(/\/$/, "") + "/api/portal-config?shop=" + encodeURIComponent(shop));
+      }
+      if (!endpoints.length) return;
 
-            '<!-- Address Grid -->' +
-            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:18px;margin:20px 0;padding:16px;background:#FAF7F2;border:1px solid var(--portal-border);border-radius:var(--portal-radius-sm);">' +
-            '<div>' +
-            '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:var(--portal-gold-dark);margin-bottom:6px;">Billed To</div>' +
-            '<div style="font-size:14px;font-weight:600;color:var(--portal-text);">' + esc(bAddr.name || customerData.name || customerData.firstName) + '</div>' +
-            '<div style="font-size:13px;color:var(--portal-muted);line-height:1.5;margin-top:4px;">' +
-            (bAddr.address1 ? esc(bAddr.address1) + '<br/>' : '') +
-            (bAddr.address2 ? esc(bAddr.address2) + '<br/>' : '') +
-            (bAddr.city ? esc(bAddr.city) + ', ' + esc(bAddr.province || "") + ' ' + esc(bAddr.zip || "") + '<br/>' : '') +
-            esc(bAddr.country || "") +
-            (bAddr.phone ? '<br/>Phone: ' + esc(bAddr.phone) : '') +
-            '</div></div>' +
+      function tryEndpoint(idx) {
+        if (idx >= endpoints.length) return;
+        var endpoint = endpoints[idx];
+        var isSameOrigin = endpoint.charAt(0) === "/";
+        fetch(endpoint, {
+          method: "GET",
+          cache: "no-store",
+          credentials: isSameOrigin ? "same-origin" : "omit",
+          headers: { Accept: "application/json", "X-Requested-With": "XMLHttpRequest" }
+        })
+          .then(function (r) {
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+          })
+          .then(function (data) {
+            if (data && data.config) {
+              portalConfig = Object.assign({}, portalConfig, data.config);
+              if (typeof data.embedCustomCss === "string") {
+                embedScopedCustomCss = data.embedCustomCss;
+              }
+              try {
+                localStorage.setItem("portal_config_" + shop, JSON.stringify(data.config));
+                localStorage.setItem("portal_embed_css_" + shop, embedScopedCustomCss || "");
+              } catch (err) { }
+              applyStylesAndConfig();
+              renderPortalUI();
+            } else {
+              tryEndpoint(idx + 1);
+            }
+          })
+          .catch(function () {
+            tryEndpoint(idx + 1);
+          });
+      }
+      tryEndpoint(0);
+    }
 
-            '<div>' +
-            '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:var(--portal-gold-dark);margin-bottom:6px;">Shipped To</div>' +
-            '<div style="font-size:14px;font-weight:600;color:var(--portal-text);">' + esc(sAddr.name || customerData.name || customerData.firstName) + '</div>' +
-            '<div style="font-size:13px;color:var(--portal-muted);line-height:1.5;margin-top:4px;">' +
-            (sAddr.address1 ? esc(sAddr.address1) + '<br/>' : '') +
-            (sAddr.address2 ? esc(sAddr.address2) + '<br/>' : '') +
-            (sAddr.city ? esc(sAddr.city) + ', ' + esc(sAddr.province || "") + ' ' + esc(sAddr.zip || "") + '<br/>' : '') +
-            esc(sAddr.country || "") +
-            (sAddr.phone ? '<br/>Phone: ' + esc(sAddr.phone) : '') +
-            '</div></div>' +
+    try {
+      var cachedCss = localStorage.getItem("portal_embed_css_" + shop);
+      if (cachedCss) embedScopedCustomCss = cachedCss;
+    } catch (e) { }
 
-            '<div>' +
-            '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:var(--portal-gold-dark);margin-bottom:6px;">Dispatch Details</div>' +
-            '<div style="font-size:13px;color:var(--portal-text);line-height:1.5;">' +
-            '<div><strong>Payment Mode:</strong> ' + esc(invOrder.financialStatus || "Paid") + '</div>' +
-            '<div style="margin-top:4px;"><strong>Delivery Method:</strong> ' + esc(invOrder.shippingMethod || "Insured Air Courier") + '</div>' +
-            (invOrder.trackingCompany ? '<div style="margin-top:4px;"><strong>Courier:</strong> ' + esc(invOrder.trackingCompany) + '</div>' : '') +
-            (invOrder.trackingNumber ? '<div style="margin-top:2px;"><strong>Tracking #:</strong> ' + esc(invOrder.trackingNumber) + '</div>' : '') +
-            '</div></div></div>' +
+    function applyStylesAndConfig() {
+      var parsedSettings = {};
+      try {
+        if (portalConfig.baseFontSize && String(portalConfig.baseFontSize).trim().charAt(0) === "{") {
+          parsedSettings = JSON.parse(portalConfig.baseFontSize);
+        }
+      } catch (e) { }
+      var ct = parsedSettings.colorTypography || {};
+      var nav = parsedSettings.navigationStyle || {};
 
-            '<!-- Items Table -->' +
-            '<div style="overflow-x:auto;">' +
-            '<table style="width:100%;border-collapse:collapse;text-align:left;margin:18px 0;">' +
-            '<thead><tr style="background:#FAF7F2;border-top:1px solid var(--portal-border);border-bottom:1px solid var(--portal-border);">' +
-            '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);">Item & Specification</th>' +
-            '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);text-align:center;">SKU</th>' +
-            '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);text-align:right;">Unit Price</th>' +
-            '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);text-align:center;">Qty</th>' +
-            '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);text-align:right;">Total</th>' +
-            '</tr></thead>' +
-            '<tbody>' + itemsTableHtml + '</tbody>' +
-            '</table></div>' +
+      var primaryBtnBg = ct.primaryBtnBg || portalConfig.primaryColor || nav.activeItemBg || "#426E6D";
+      var navActiveBg = nav.activeItemBg || primaryBtnBg;
+      var navActiveText = nav.activeItemText || "#FFFFFF";
+      var navItemsBg = nav.itemsBg || portalConfig.sidebarBgColor || "#FDF8F3";
+      var cardBg = ct.halfContainerBg || portalConfig.cardBgColor || "#FFFFFF";
+      var containerBg = ct.fullContainerBg || "#F8FAFC";
+      var foreground = ct.foreground || "#FAF7F2";
+      var foregroundText = ct.foregroundText || "#1A1A1A";
+      var textColor = ct.textColor || portalConfig.textColor || "#4C4D4D";
+      var headingColor = ct.headingColor || portalConfig.headingColor || "#0F172A";
+      var labelColor = ct.labelColor || "#78716C";
+      var borderColor = ct.borderColor || portalConfig.borderColor || "#E8E3DD";
+      var navBorder = nav.border || "#E5E5E5";
 
-            '<!-- Calculations -->' +
-            '<div style="display:flex;justify-content:flex-end;margin:18px 0;">' +
-            '<div style="width:100%;max-width:360px;background:#FAF7F2;border:1px solid var(--portal-border);border-radius:var(--portal-radius-sm);padding:16px;">' +
-            '<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--portal-muted);margin-bottom:6px;"><span>Subtotal</span><span>' + esc(invOrder.subtotalPrice || invOrder.totalPrice) + '</span></div>' +
-            (invOrder.discounts && invOrder.discounts !== "₹0.00" && invOrder.discounts !== "$0.00" && invOrder.discounts !== "0.00" ? '<div style="display:flex;justify-content:space-between;font-size:13px;color:#166534;margin-bottom:6px;"><span>Offers &amp; Discounts Applied</span><span>-' + esc(invOrder.discounts) + '</span></div>' : '') +
-            '<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--portal-muted);margin-bottom:6px;"><span>Insured Shipping</span><span>' + (invOrder.shippingPrice && invOrder.shippingPrice !== "₹0.00" && invOrder.shippingPrice !== "$0.00" && invOrder.shippingPrice !== "0.00" ? esc(invOrder.shippingPrice) : 'Complimentary (Free)') + '</span></div>' +
-            '<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--portal-muted);margin-bottom:8px;"><span>Taxes (GST / VAT)</span><span>' + (invOrder.taxPrice && invOrder.taxPrice !== "₹0.00" && invOrder.taxPrice !== "$0.00" && invOrder.taxPrice !== "0.00" ? esc(invOrder.taxPrice) : 'Included') + '</span></div>' +
-            '<div style="border-top:1px solid var(--portal-gold-border);padding-top:10px;margin-top:6px;display:flex;justify-content:space-between;align-items:baseline;">' +
-            '<span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);">Invoice Grand Total</span>' +
-            '<span style="font-family:var(--portal-heading-font);font-size:22px;color:var(--portal-primary);">' + esc(invOrder.totalPrice) + '</span>' +
-            '</div>' +
-            '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--portal-muted);margin-top:6px;padding-top:6px;border-top:1px dashed var(--portal-border-light);"><span>Amount Paid</span><span style="font-weight:600;color:var(--portal-text);">' + esc(invOrder.totalPrice) + '</span></div>' +
-            '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--portal-muted);margin-top:4px;"><span>Balance Remaining</span><span style="font-weight:600;color:#166534;">' + (invOrder.currencySymbol || "$") + '0.00</span></div>' +
-            '</div></div>' +
-
-            '<!-- Footer -->' +
-            '<div class="portal-invoice-footer-strip" style="border-top:1px dashed var(--portal-gold-border);padding-top:10px;margin-top:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">' +
-            '<div style="font-size:11px;color:var(--portal-muted);line-height:1.45;">Thank you for choosing ' + esc(portalConfig.portalTitle || "our store") + '.</div>' +
-            '<div style="font-size:11px;color:var(--portal-muted);text-align:right;">Generated via Customer Account Portal &bull; System Verified</div>' +
-            '</div></div></div>';
+      var vars = [
+        "--portal-primary:" + primaryBtnBg,
+        "--portal-primary-dark:" + (ct.primaryBtnHover || primaryBtnBg),
+        "--portal-btn-bg:" + primaryBtnBg,
+        "--portal-btn-text:" + (ct.primaryBtnText || "#FFFFFF"),
+        "--portal-btn-hover:" + (ct.primaryBtnHover || primaryBtnBg),
+        "--portal-secondary-bg:" + (ct.secondaryBtnBg || "#FFFFFF"),
+        "--portal-secondary-text:" + (ct.secondaryBtnText || "#1A1A1A"),
+        "--portal-container-bg:" + containerBg,
+        "--portal-card-bg:" + cardBg,
+        "--portal-foreground:" + foreground,
+        "--portal-foreground-text:" + foregroundText,
+        "--portal-sidebar-bg:" + navItemsBg,
+        "--portal-sidebar:" + navItemsBg,
+        "--portal-nav-header-bg:" + (nav.headerBg || "#FDF8F3"),
+        "--portal-nav-border:" + navBorder,
+        "--portal-nav-customer-name:" + (nav.customerName || "#1A1A1A"),
+        "--portal-nav-item-text:" + (nav.itemText || textColor),
+        "--portal-nav-active-bg:" + navActiveBg,
+        "--portal-nav-active-text:" + navActiveText,
+        "--portal-nav-hover-bg:" + (nav.hoverItemBg || "#EDE6DC"),
+        "--portal-nav-hover-text:" + (nav.hoverItemText || "#1A1A1A"),
+        "--portal-text:" + textColor,
+        "--portal-heading:" + headingColor,
+        "--portal-label:" + labelColor,
+        "--portal-input-bg:" + (ct.inputBgColor || "#FFFFFF"),
+        "--portal-border:" + borderColor,
+        "--portal-border-light:" + borderColor,
+        "--portal-gold-border:" + borderColor,
+        "--portal-gold-dark:" + labelColor
+      ];
+      if (ct.textSize) vars.push("--portal-font-size:" + ct.textSize + "px", "--portal-body-size:" + ct.textSize + "px");
+      if (ct.headingSize) vars.push("--portal-heading-size:" + ct.headingSize + "px");
+      if (nav.menuTextSize) vars.push("--portal-menu-size:" + nav.menuTextSize + "px");
+      if (ct.borderRadius || portalConfig.borderRadius) {
+        var rNum = parseFloat(ct.borderRadius || portalConfig.borderRadius || "8");
+        if (!isNaN(rNum)) {
+          vars.push("--portal-radius:" + rNum + "px");
+          vars.push("--portal-radius-sm:" + (rNum <= 0 ? 0 : Math.max(2, Math.round(rNum * 0.75))) + "px");
+          vars.push("--portal-radius-lg:" + (rNum <= 0 ? 0 : Math.min(24, Math.round(rNum * 1.5))) + "px");
         }
       }
 
-      return '<div><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;"><div><h2 class="portal-pane-title">Orders History</h2><p class="portal-pane-subtitle">' + orders.length + ' fine jewelry order' + (orders.length > 1 ? "s" : "") + ' recorded in your account.</p></div>' +
-        '<a href="' + marketPrefix + '/collections/all" class="portal-order-action" style="margin-top:0;font-size:12px;padding:6px 14px;">Explore New Arrivals ↗</a></div><hr class="portal-divider" />' +
-        orders.map(function (o) {
-          var fPill = o.fulfillmentStatus === "Fulfilled" ? "fulfilled" : "unfulfilled";
-          var orderPrice = formatOrderPrice(o.totalPrice, o.currency, o.currencySymbol);
-          var itemsHtml = (o.lineItems || []).map(function (it) {
-            var itPrice = formatOrderPrice(it.price, o.currency, o.currencySymbol);
-            return '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;">' +
-              '<div><span style="font-family:var(--portal-font-editorial);font-size:16px;font-weight:500;">' + esc(it.title) + '</span>' +
-              '<span style="font-size:12px;color:var(--portal-muted);margin-left:6px;">&times; ' + it.quantity + '</span></div>' +
-              '<span style="font-weight:600;font-size:14px;">' + itPrice + '</span></div>';
-          }).join("");
-          var viewInvBtn = '<button type="button" class="portal-order-action portal-embed-view-invoice" data-order-id="' + esc(o.id || o.orderNumber) + '" style="margin-top:0;font-size:12px;padding:6px 14px;font-weight:600;cursor:pointer;">📄 View Invoice & Details</button>';
-          var trackBtn = o.statusUrl ? '<a href="' + o.statusUrl + '" target="_blank" rel="noopener" class="portal-order-action" style="margin-top:0;background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);font-size:12px;padding:6px 12px;">🚚 Track Courier ↗</a>' : '';
-          var inquiryBtn = '<a href="portalConfig.supportUrl || "#"' + encodeURIComponent(o.name || "#" + o.orderNumber) + '." target="_blank" rel="noopener" class="portal-order-action" style="margin-top:0;background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);font-size:12px;padding:6px 12px;">💬 Inquire on WhatsApp</a>';
-          return '<div class="portal-order-card">' +
-            '<div class="portal-order-header"><div><span class="portal-order-name">' + esc(o.name || "#" + o.orderNumber) + '</span>' +
-            '<div style="font-size:12px;color:var(--portal-muted);margin-top:2px;">Placed on ' + esc(o.createdAt || "") + '</div></div>' +
-            '<span class="portal-order-price">' + orderPrice + '</span></div>' +
-            '<div class="portal-order-meta"><span class="portal-status-pill ' + fPill + '">● ' + esc(o.fulfillmentStatus || "Processing") + '</span><span>Payment: ' + esc(o.financialStatus || "Paid") + '</span></div>' +
-            (itemsHtml ? '<div class="portal-order-items">' + itemsHtml + '</div>' : '') +
-            '<div style="display:flex;gap:8px;margin-top:14px;padding-top:10px;border-top:1px solid var(--portal-border-light);flex-wrap:wrap;">' + viewInvBtn + trackBtn + inquiryBtn + '</div>' +
-            '</div>';
-        }).join("") + '</div>';
+      // Load Google Fonts matching selected portal font
+      var rawFont = String(portalConfig.fontFamily || "").trim();
+      var lowerFont = rawFont.toLowerCase();
+      var isDefaultBellefair = !rawFont || lowerFont === "inherit" || lowerFont.indexOf("bellefair") !== -1 || lowerFont.indexOf("theme") !== -1;
+      var fontFamilies = "family=Bellefair&family=Cormorant+Garamond:wght@400;500;600&family=Inter:wght@400;500;600;700";
+      if (!isDefaultBellefair) {
+        var fn = rawFont.split(",")[0].replace(/['"]/g, "").trim();
+        if (fn && fn.toLowerCase() !== "inter" && fn.indexOf("-apple-system") !== 0) {
+          fontFamilies += "&family=" + encodeURIComponent(fn) + ":wght@400;500;600;700";
+        }
+      }
+      var fontLinkId = "portal-store-fonts";
+      var link = document.getElementById(fontLinkId);
+      if (!link) {
+        link = document.createElement("link");
+        link.id = fontLinkId;
+        link.rel = "stylesheet";
+        document.head.appendChild(link);
+      }
+      link.href = "https://fonts.googleapis.com/css2?" + fontFamilies + "&display=swap";
+
+      if (isDefaultBellefair) {
+        vars.push("--portal-font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif");
+        vars.push("--portal-heading-font:'Bellefair', 'Cormorant Garamond', Garamond, Georgia, serif");
+      } else {
+        vars.push("--portal-font-family:" + rawFont);
+        vars.push("--portal-heading-font:" + rawFont);
+      }
+
+      var varsStyleEl = document.getElementById("portal-embed-vars");
+      if (!varsStyleEl) {
+        varsStyleEl = document.createElement("style");
+        varsStyleEl.id = "portal-embed-vars";
+        document.head.appendChild(varsStyleEl);
+      }
+      varsStyleEl.textContent = "#portal-portal-wrapper {" + vars.join(";") + ";}";
+
+      var customCssEl = document.getElementById("portal-portal-custom-css");
+      if (!customCssEl) {
+        customCssEl = document.createElement("style");
+        customCssEl.id = "portal-portal-custom-css";
+      }
+      customCssEl.textContent = embedScopedCustomCss || portalConfig.customCss || "";
+      (document.body || document.head).appendChild(customCssEl);
     }
-    var isCircle = activeTab === "circle" || activeTab === "portal-circle-progress-bar" || activeTab === (portalConfig.circlePageUrl || "portal-circle-progress-bar") || activeTab.indexOf("progress-bar") !== -1 || activeTab.indexOf("circle") !== -1;
-    if (isCircle) {
-      var rawTarget = portalConfig.circlePageUrl || "portal-circle-progress-bar";
-      var cleanHandle = rawTarget.replace(/^https?:\/\/[^/]+/i, "").replace(/^\/?pages\//i, "").replace(/^\/+|\/+$/g, "").split("?")[0].split("#")[0] || "portal-circle-progress-bar";
-      var circleHref = marketPrefix + "/pages/" + cleanHandle;
-      setTimeout(function () {
-        var container = document.getElementById("portal-embed-circle-content");
-        var loader = document.getElementById("portal-embed-circle-loading");
-        var frame = document.getElementById("portal-embed-circle-frame");
-        if (!container) return;
-        fetch(circleHref).then(function (r) { return r.text(); }).then(function (html) {
-          var parser = new DOMParser();
-          var doc = parser.parseFromString(html, "text/html");
-          var main = doc.querySelector("#MainContent .rte") || doc.querySelector("main .rte") || doc.querySelector("#MainContent") || doc.querySelector("main");
-          if (main) {
-            var unwanted = main.querySelectorAll("header, footer, nav, .announcement-bar, #shopify-section-header, #shopify-section-footer, .header-wrapper, .footer");
-            unwanted.forEach(function (u) { u.remove(); });
-            if (main.textContent.trim().length > 10 || main.querySelector("img, svg, video, form, table, [class*='loyalty'], [class*='progress'], [class*='tier']")) {
-              container.innerHTML = main.innerHTML;
-              if (loader) loader.style.display = "none";
-              container.style.display = "block";
-              return;
+
+    var activeTab = "details";
+    var activeInvoiceOrderId = null;
+    var activeTrackingOrderId = null;
+    var embedTrackingCache = {};
+    var hash = window.location.hash.replace("#", "");
+    if (hash && ["details", "orders", "circle", "addresses"].indexOf(hash) !== -1) {
+      activeTab = hash;
+    } else if (hash && hash.indexOf("invoice-") === 0) {
+      activeTab = "orders";
+      activeInvoiceOrderId = hash.replace("invoice-", "");
+    } else if (hash && hash.indexOf("track-") === 0) {
+      activeTab = "orders";
+      activeTrackingOrderId = hash.replace("track-", "");
+    }
+
+    function isShopifyStatusUrl(url) {
+      if (!url) return true;
+      var u = String(url).toLowerCase();
+      return u.indexOf("/orders/") !== -1 && (u.indexOf("myshopify.com") !== -1 || u.indexOf("shopify.com") !== -1 || u.indexOf("/authenticate") !== -1 || u.indexOf(window.location.hostname.toLowerCase()) !== -1);
+    }
+
+    function formatEmbedTrackDate(isoStr, includeTime) {
+      if (!isoStr) return "";
+      try {
+        var d = new Date(isoStr);
+        if (isNaN(d.getTime())) return String(isoStr);
+        var opts = { month: "short", day: "numeric", year: "numeric" };
+        if (includeTime) { opts.hour = "numeric"; opts.minute = "2-digit"; }
+        return d.toLocaleString(undefined, opts);
+      } catch (e) { return String(isoStr); }
+    }
+
+    function mapEmbedStatusInfo(displayStatus, fulfillmentStatus, isCancelled) {
+      var st = String(displayStatus || "").toUpperCase().trim();
+      var fst = String(fulfillmentStatus || "").toUpperCase().trim();
+      if (isCancelled || st === "CANCELED" || st === "CANCELLED") {
+        return { step: 0, badge: "Cancelled", headline: "Your order has been cancelled", sub: "If you have questions about this cancellation or refund, please contact our support team.", pillClass: "unfulfilled", isCancelled: true, isDelivered: false, isPickup: false };
+      }
+      if (st === "PICKED_UP") return { step: 4, badge: "Picked Up", headline: "Your order has been picked up", sub: "Thank you for collecting your order from our store.", pillClass: "fulfilled", isCancelled: false, isDelivered: true, isPickup: true };
+      if (st === "READY_FOR_PICKUP") return { step: 3, badge: "Ready for Pickup", headline: "Your order is ready for pickup", sub: "Please visit the pickup location with your order confirmation.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: true };
+      if (st === "DELIVERED") return { step: 4, badge: "Delivered", headline: "Your order has been delivered", sub: "Your package has arrived at the shipping destination.", pillClass: "fulfilled", isCancelled: false, isDelivered: true, isPickup: false };
+      if (st === "OUT_FOR_DELIVERY") return { step: 3, badge: "Out for Delivery", headline: "Your order is out for delivery", sub: "Your courier is on the way to deliver your shipment today.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      if (st === "ATTEMPTED_DELIVERY") return { step: 3, badge: "Attempted Delivery", headline: "Delivery was attempted", sub: "The carrier attempted delivery. Review the latest courier scan below.", pillClass: "unfulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      if (st === "DELAYED") return { step: 2, badge: "Delayed", headline: "Shipment delayed in transit", sub: "The carrier reported a transit delay. Check the latest scan update below.", pillClass: "unfulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      if (st === "IN_TRANSIT" || st === "CARRIER_PICKED_UP") return { step: 2, badge: "In Transit", headline: "Your order is on its way", sub: "Your shipment has been handed to the courier and is moving toward your destination.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      if (st === "LABEL_PRINTED" || st === "LABEL_PURCHASED" || st === "SUBMITTED" || st === "FULFILLED" || st === "MARKED_AS_FULFILLED" || fst === "FULFILLED") {
+        return { step: 2, badge: "On its way", headline: "Your order is on its way", sub: "Your shipment has been packed and dispatched. Carrier scan updates appear below.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      }
+      if (fst === "PARTIAL" || fst === "PARTIALLY_FULFILLED") return { step: 2, badge: "Partially Shipped", headline: "Part of your order is on its way", sub: "Some items have been dispatched while remaining items are being prepared.", pillClass: "fulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+      return { step: 1, badge: "Confirmed", headline: "Your order is confirmed", sub: "We have received your order and are preparing it for dispatch. Tracking updates will appear here.", pillClass: "unfulfilled", isCancelled: false, isDelivered: false, isPickup: false };
+    }
+
+    function formatEmbedEventLabel(status) {
+      var map = {
+        CONFIRMED: "Shipment Confirmed", LABEL_PRINTED: "Shipping Label Created", LABEL_PURCHASED: "Shipping Label Purchased",
+        CARRIER_PICKED_UP: "Picked Up by Carrier", IN_TRANSIT: "In Transit", OUT_FOR_DELIVERY: "Out for Delivery",
+        ATTEMPTED_DELIVERY: "Delivery Attempted", DELAYED: "In Transit — Delayed", DELIVERED: "Delivered",
+        READY_FOR_PICKUP: "Ready for Pickup", PICKED_UP: "Picked Up", FAILURE: "Delivery Exception",
+        NOT_DELIVERED: "Not Delivered", SUBMITTED: "Submitted to Carrier", FULFILLED: "Order Shipped"
+      };
+      var key = String(status || "").toUpperCase().trim();
+      return map[key] || (key ? key.replace(/_/g, " ").toLowerCase().replace(/(^|\s)\S/g, function (c) { return c.toUpperCase(); }) : "Shipment Update");
+    }
+
+    function fetchEmbedLiveTracking(orderId, forceRefresh) {
+      if (!orderId) return;
+      if (!forceRefresh && embedTrackingCache[orderId]) return;
+      var url = proxyPath + "?portal_action=order_tracking&order_id=" + encodeURIComponent(orderId);
+      fetch(url, { method: "GET", credentials: "same-origin", headers: { Accept: "application/json", "X-Requested-With": "XMLHttpRequest" } })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data && data.success && data.tracking) {
+            embedTrackingCache[orderId] = data.tracking;
+            if (activeTrackingOrderId && String(activeTrackingOrderId) === String(orderId)) {
+              renderPortalUI();
             }
           }
-          if (loader) loader.style.display = "none";
-          if (frame) frame.style.display = "block";
-        }).catch(function () {
-          if (loader) loader.style.display = "none";
-          if (frame) frame.style.display = "block";
-        });
-      }, 50);
-
-      return '<div><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;"><div><h2 class="portal-pane-title">' + esc(portalConfig.circleTierTitle || "Customer Portal Circle") + '</h2></div>' +
-        '<a href="' + esc(circleHref) + '" target="_blank" rel="noopener" class="portal-order-action">Open Full Page ↗</a></div><hr class="portal-divider" style="margin-top:16px;margin-bottom:0;" />' +
-        '<div id="portal-embed-circle-wrapper" style="min-height:250px;">' +
-        '<div id="portal-embed-circle-loading" style="text-align:center;padding:40px 20px;color:var(--portal-muted);"><div style="font-size:28px;margin-bottom:8px;">⏳</div>Loading /pages/' + esc(cleanHandle) + '...</div>' +
-        '<div id="portal-embed-circle-content" class="rte" style="display:none;line-height:1.6;"></div>' +
-        '<iframe id="portal-embed-circle-frame" src="' + esc(circleHref) + '" style="display:none;width:100%;min-height:600px;border:1px solid #E2E8F0;border-radius:8px;" loading="lazy"></iframe>' +
-        '</div></div>';
+        })
+        .catch(function () { });
     }
-    if (activeTab === "addresses") {
-      var addrs = customerData.addresses || [];
-      return '<div><div style="display:flex;justify-content:space-between;align-items:center;"><div><h2 class="portal-pane-title">Saved Addresses</h2><p class="portal-pane-subtitle">' + addrs.length + ' address' + (addrs.length > 1 ? "es" : "") + ' on file.</p></div><a href="' + marketPrefix + '/account/addresses" class="portal-order-action">+ Manage Addresses</a></div><hr class="portal-divider" />' +
-        (!addrs.length ? '<div style="text-align:center;padding:40px 20px;"><div style="font-size:40px;margin-bottom:12px;">📍</div><p style="color:var(--portal-muted);">No shipping addresses saved yet.</p></div>' : addrs.map(function (a) {
-          return '<div class="portal-address-card"><div class="portal-address-header"><strong>' + (a.isDefault ? "Default Address" : "Address") + '</strong>' + (a.isDefault ? '<span class="portal-nav-badge success">Default</span>' : '') + '</div>' +
-            '<div style="font-size:14px;line-height:1.6;">' + (a.address1 ? esc(a.address1) + '<br/>' : '') + (a.address2 ? esc(a.address2) + '<br/>' : '') + esc(a.city || "") + ', ' + esc(a.province || "") + ' ' + esc(a.zip || "") + '<br/>' + esc(a.country || "") + '</div></div>';
-        }).join("")) + '</div>';
-    }
-    return '<div><h2 class="portal-pane-title">' + esc(activeTab) + '</h2><hr class="portal-divider" /><div style="text-align:center;padding:40px 20px;"><div style="font-size:36px;margin-bottom:12px;">🔗</div><p style="color:var(--portal-muted);">Navigating to destination...</p></div></div>';
-  }
 
-  function bindEvents() {
-    document.querySelectorAll(".portal-nav-item").forEach(function (el) {
-      el.addEventListener("click", function () {
-        var dest = this.getAttribute("data-dest");
-        var type = this.getAttribute("data-type");
-        var newTab = this.getAttribute("data-newtab") === "true";
-        if (type === "EXTERNAL_URL" || type === "SUPPORT_ACTION") { window.open(dest, newTab ? "_blank" : "_self"); return; }
-        if (type === "SHOPIFY_STORE") { window.location.href = dest; return; }
-        activeTab = dest;
-        window.location.hash = dest;
-        renderPortalUI();
-      });
-    });
-
-    // Horizontal swipe gesture containment (prevents dragging whole screen)
-    var navMenu = document.querySelector(".portal-nav-menu");
-    if (navMenu) {
-      var startX = 0;
-      var startY = 0;
-      navMenu.addEventListener("touchstart", function (e) {
-        if (e.touches && e.touches.length === 1) {
-          startX = e.touches[0].clientX;
-          startY = e.touches[0].clientY;
+    function copyEmbedTracking(num, btn) {
+      if (!num) return;
+      function done() {
+        if (!btn) return;
+        var orig = btn.getAttribute("data-orig") || btn.textContent;
+        btn.setAttribute("data-orig", orig);
+        btn.textContent = "✓ Copied";
+        setTimeout(function () { btn.textContent = orig; }, 1800);
+      }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(num).then(done).catch(done);
+        } else {
+          var ta = document.createElement("textarea");
+          ta.value = num; ta.style.position = "fixed"; ta.style.opacity = "0";
+          document.body.appendChild(ta); ta.select();
+          try { document.execCommand("copy"); } catch (e) { }
+          document.body.removeChild(ta);
+          done();
         }
-      }, { passive: true });
+      } catch (e) { done(); }
+    }
 
-      navMenu.addEventListener("touchmove", function (e) {
-        if (e.touches && e.touches.length === 1) {
-          var dx = Math.abs(e.touches[0].clientX - startX);
-          var dy = Math.abs(e.touches[0].clientY - startY);
-          if (dx > dy && dx > 3) {
-            e.stopPropagation();
+    function renderPortalUI() {
+      [".customer", ".shopify-section-main-account", ".shopify-section-main-addresses", ".shopify-section-main-order", ".account-page", "main > .customer", "#MainContent > .customer"].forEach(function (sel) {
+        document.querySelectorAll(sel).forEach(function (el) { el.style.display = "none"; });
+      });
+
+      var wrap = document.getElementById("portal-portal-wrapper");
+      if (!wrap) {
+        wrap = document.createElement("div");
+        wrap.id = "portal-portal-wrapper";
+        var parent = document.querySelector("main") || document.getElementById("MainContent") || document.body;
+        parent.insertBefore(wrap, parent.firstChild);
+      }
+
+      var items = (portalConfig.menuItems || []).filter(function (i) { return i.isEnabled; });
+      var cur = items.filter(function (i) { return i.destination === activeTab; })[0] || items[0] || { label: "My Account", icon: "👤" };
+
+      var userInitials = (customerData.firstName ? customerData.firstName.charAt(0) : "A") + (customerData.lastName ? customerData.lastName.charAt(0) : "M");
+      userInitials = userInitials.toUpperCase();
+
+      var heroHtml = '<div class="portal-hero-banner">' +
+        '<div>' +
+        '<h1 class="portal-hero-title">' + (customerData.firstName ? esc(portalConfig.welcomeMessage || "Welcome back") + ", " + esc(customerData.firstName) : esc(portalConfig.portalTitle || "Customer Account Portal")) + '</h1>' +
+        '</div>' +
+        '<div class="portal-avatar-circle" title="' + esc(customerData.name || "") + '">' + userInitials + '</div>' +
+        '</div>';
+
+      wrap.innerHTML = heroHtml +
+        '<div class="portal-portal-layout">' +
+        '<div class="portal-sidebar" id="portal-sidebar">' +
+        '<div class="portal-sidebar-header">' +
+        '<div class="portal-avatar-circle" style="width:38px;height:38px;font-size:16px;">' + userInitials + '</div>' +
+        '<div>' +
+        '<div class="portal-user-name">' + (customerData.firstName ? esc(customerData.firstName) + " " + esc(customerData.lastName || "") : esc(portalConfig.welcomeMessage || "Welcome back")) + '</div>' +
+        '<div class="portal-user-email">' + esc(customerData.email || "") + '</div>' +
+        '</div></div>' +
+        '<ul class="portal-nav-menu">' +
+        items.map(function (item) {
+          var act = activeTab === item.destination ? " portal-active" : "";
+          var badge = item.badgeText ? '<span class="portal-nav-badge ' + esc(item.badgeTone || "info") + '">' + esc(item.badgeText) + '</span>' : '';
+          return '<li><div class="portal-nav-item' + act + '" data-dest="' + esc(item.destination) + '" data-type="' + esc(item.linkType) + '" data-newtab="' + (item.openInNewTab ? "true" : "false") + '">' +
+            '<div class="portal-nav-left"><span class="portal-nav-icon">' + (item.icon || "🔗") + '</span><span class="portal-nav-label">' + esc(item.label) + '</span></div>' + badge + '</div></li>';
+        }).join("") +
+        '</ul>' +
+
+        '<div class="portal-sidebar-footer"><a href="' + marketPrefix + '/account/logout" class="portal-logout-link"><span>🚪</span><span>Sign out</span></a></div></div>' +
+        '<div class="portal-main-content" id="portal-main-pane">' + renderTab() +
+        '<div class="portal-mobile-footer-actions">' +
+        '<div style="text-align:center; padding:6px 0;"><a href="' + marketPrefix + '/account/logout" class="portal-logout-link" style="justify-content:center;"><span>🚪</span><span>Sign out of account</span></a></div>' +
+        '</div>' +
+        '</div></div>';
+
+      bindEvents();
+    }
+
+    function renderTab() {
+      if (activeTab === "details") {
+        return '<div><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:6px;">' +
+          '<div style="display:flex;align-items:center;"><h2 class="portal-pane-title" style="margin:0;line-height:1.2;position:relative;top:3px;">Profile Details</h2></div>' +
+          '<a href="' + marketPrefix + '/account/addresses" class="portal-order-action" style="margin:0;font-size:12px;padding:6px 14px;display:inline-flex;align-items:center;line-height:1;">Manage Locations</a></div><hr class="portal-divider" />' +
+          '<div class="portal-profile-grid">' +
+          '<div class="portal-field-group"><label class="portal-label">First Name</label><div class="portal-value-box">' + esc(customerData.firstName || "-") + '</div></div>' +
+          '<div class="portal-field-group"><label class="portal-label">Last Name</label><div class="portal-value-box">' + esc(customerData.lastName || "-") + '</div></div>' +
+          '<div class="portal-field-group full-width"><label class="portal-label">Email Address</label><div class="portal-value-box">' + esc(customerData.email || "-") + '</div></div>' +
+          '<div class="portal-field-group full-width"><label class="portal-label">Contact Phone</label><div class="portal-value-box">' + esc(formatPhoneWithCountryCode(customerData.phone, customerData.defaultAddress && customerData.defaultAddress.country, customerData.currency) || "Not added") + '</div></div>' +
+          '</div></div>';
+      }
+      if (activeTab === "orders") {
+        var orders = customerData.orders || [];
+        if (!orders.length) {
+          return '<div><h2 class="portal-pane-title">Orders History</h2><p class="portal-pane-subtitle">You have not placed any orders yet.</p><hr class="portal-divider" />' +
+            '<div style="text-align:center;padding:48px 20px;background:#FAF7F2;border:1px dashed var(--portal-gold-border);border-radius:var(--portal-radius);">' +
+            '<div style="font-size:42px;margin-bottom:12px;">📦</div>' +
+            '<h3 style="font-family:var(--portal-heading-font);font-size:24px;margin:0 0 8px;font-weight:400;">No Orders Placed Yet</h3>' +
+            '<p style="color:var(--portal-muted);max-width:400px;margin:0 auto 18px;font-family:var(--portal-font-modern);">When you make purchases, your order tracking, details, and invoice receipts will appear here.</p>' +
+            '<a href="' + marketPrefix + '/collections/all" class="portal-order-action">Start Shopping</a></div></div>';
+        }
+
+        // Check if viewing specific Courier Tracking Screen
+        if (activeTrackingOrderId) {
+          var cleanTrackTarget = String(activeTrackingOrderId).trim();
+          var digitsTrackTarget = cleanTrackTarget.replace(/\D/g, "");
+          var trOrder = orders.filter(function (x) {
+            var xId = String(x.id || "").trim();
+            var xNum = String(x.orderNumber || "").trim();
+            var xName = String(x.name || "").trim();
+            return (xId && (xId === cleanTrackTarget || (digitsTrackTarget && xId.replace(/\D/g, "") === digitsTrackTarget))) ||
+              (xNum && (xNum === cleanTrackTarget || (digitsTrackTarget && xNum === digitsTrackTarget))) ||
+              (xName && (xName === cleanTrackTarget || (digitsTrackTarget && xName.replace(/\D/g, "") === digitsTrackTarget)));
+          })[0] || orders[0];
+
+          if (trOrder) {
+            var liveData = embedTrackingCache[String(trOrder.id)] || null;
+            if (!liveData && trOrder.id) {
+              fetchEmbedLiveTracking(String(trOrder.id), false);
+            }
+            var liveFulfillments = (liveData && Array.isArray(liveData.fulfillments)) ? liveData.fulfillments : [];
+            var primaryLiveF = liveFulfillments.length > 0 ? liveFulfillments[0] : null;
+            var isCanc = Boolean((liveData && liveData.cancelledAt) || trOrder.cancelled);
+            var statusInfo = mapEmbedStatusInfo(
+              primaryLiveF ? (primaryLiveF.displayStatus || primaryLiveF.status) : "",
+              (liveData && liveData.displayFulfillmentStatus) || trOrder.fulfillmentStatusRaw || trOrder.fulfillmentStatus,
+              isCanc
+            );
+            var sAddr = trOrder.shippingAddress || {};
+            var bAddr = trOrder.billingAddress || {};
+            var stepLabels = statusInfo.isPickup
+              ? ["Confirmed", "Preparing", "Ready for pickup", "Picked up"]
+              : ["Confirmed", "On its way", "Out for delivery", "Delivered"];
+            var stepDates = [
+              liveData && liveData.createdAt ? formatEmbedTrackDate(liveData.createdAt, false) : (trOrder.createdAt || ""),
+              primaryLiveF ? formatEmbedTrackDate(primaryLiveF.inTransitAt || primaryLiveF.createdAt, false) : (trOrder.shippedAt || ""),
+              "",
+              primaryLiveF && primaryLiveF.deliveredAt ? formatEmbedTrackDate(primaryLiveF.deliveredAt, false) : (primaryLiveF && primaryLiveF.estimatedDeliveryAt ? "Est. " + formatEmbedTrackDate(primaryLiveF.estimatedDeliveryAt, false) : "")
+            ];
+            var stepperHtml = "";
+            if (statusInfo.isCancelled) {
+              stepperHtml = '<div style="grid-column:1/-1;padding:12px 16px;background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;color:#991B1B;font-size:13px;font-weight:500;">✕ This order was cancelled' + (trOrder.cancelledAt ? ' on ' + esc(trOrder.cancelledAt) : '') + '.</div>';
+            } else {
+              for (var si = 1; si <= 4; si++) {
+                var sCls = "portal-track-step";
+                var dotTxt = String(si);
+                if (si < statusInfo.step || (si === 4 && statusInfo.step === 4)) { sCls += " is-done"; dotTxt = "✓"; }
+                else if (si === statusInfo.step) { sCls += " is-current"; dotTxt = si === 1 ? "✓" : String(si); }
+                stepperHtml += '<div class="' + sCls + '"><div class="portal-track-step-dot">' + dotTxt + '</div><div><div class="portal-track-step-label">' + esc(stepLabels[si - 1]) + '</div>' + (stepDates[si - 1] ? '<div class="portal-track-step-date">' + esc(stepDates[si - 1]) + '</div>' : '') + '</div></div>';
+              }
+            }
+
+            var shipmentsHtml = "";
+            if (liveFulfillments.length > 0) {
+              liveFulfillments.forEach(function (lf, idx) {
+                var fInfo = mapEmbedStatusInfo(lf.displayStatus || lf.status, liveData.displayFulfillmentStatus, isCanc);
+                var tList = Array.isArray(lf.trackingInfo) ? lf.trackingInfo : [];
+                var pTrack = tList[0] || {};
+                var cName = pTrack.company || trOrder.trackingCompany || "Assigned Courier";
+                shipmentsHtml += '<div class="portal-track-shipment-box"><div class="portal-track-shipment-head"><div>' +
+                  '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);">' + (liveFulfillments.length > 1 ? 'Shipment ' + (idx + 1) + ' of ' + liveFulfillments.length : 'Courier Shipment') + '</div>' +
+                  '<div style="font-size:15px;font-weight:600;margin-top:2px;">🚚 ' + esc(cName) + '</div></div>' +
+                  '<span class="portal-status-pill ' + fInfo.pillClass + '">● ' + esc(fInfo.badge) + '</span></div>';
+                tList.forEach(function (ti) {
+                  var extU = (ti.url && !isShopifyStatusUrl(ti.url)) ? ti.url : "";
+                  if (!ti.number && !extU) return;
+                  shipmentsHtml += '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">' +
+                    (ti.number ? '<div class="portal-track-number-pill"><span style="font-size:11px;color:var(--portal-muted);text-transform:uppercase;font-family:var(--portal-font-modern);">Tracking #</span><span>' + esc(ti.number) + '</span><button type="button" class="portal-track-copy-btn portal-embed-copy-track" data-tracking-number="' + esc(ti.number) + '">Copy</button></div>' : '') +
+                    (extU ? '<a href="' + esc(extU) + '" target="_blank" rel="noopener noreferrer" class="portal-order-action" style="margin:0;background:#FFFFFF;color:var(--portal-primary)!important;border:1px solid var(--portal-border);font-size:12px;padding:5px 12px;">Track on ' + esc(ti.company || cName) + ' ↗</a>' : '') +
+                    '</div>';
+                });
+                var evs = Array.isArray(lf.events) ? lf.events : [];
+                shipmentsHtml += '<div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--portal-border);"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);margin-bottom:8px;">Courier Scan &amp; Shipment Updates</div><ul class="portal-track-timeline">';
+                if (evs.length > 0) {
+                  evs.forEach(function (ev, eIdx) {
+                    var loc = [ev.city, ev.province, ev.country].filter(Boolean).join(", ");
+                    shipmentsHtml += '<li class="portal-track-event' + (eIdx === 0 ? ' is-latest' : '') + '"><div class="portal-track-event-title">' + esc(formatEmbedEventLabel(ev.status)) + '</div>' +
+                      (ev.message ? '<div class="portal-track-event-msg">' + esc(ev.message) + '</div>' : '') +
+                      '<div class="portal-track-event-meta">' + (ev.happenedAt ? '<span>🕒 ' + esc(formatEmbedTrackDate(ev.happenedAt, true)) + '</span>' : '') + (loc ? '<span>📍 ' + esc(loc) + '</span>' : '') + '</div></li>';
+                  });
+                } else {
+                  shipmentsHtml += '<li class="portal-track-event is-latest"><div class="portal-track-event-title">Dispatched via ' + esc(cName) + '</div><div class="portal-track-event-msg">' + (pTrack.number ? 'Tracking reference ' + esc(pTrack.number) + ' assigned.' : 'Your shipment has been dispatched.') + '</div>' + (lf.createdAt ? '<div class="portal-track-event-meta"><span>🕒 ' + esc(formatEmbedTrackDate(lf.createdAt, true)) + '</span></div>' : '') + '</li>';
+                }
+                shipmentsHtml += '<li class="portal-track-event"><div class="portal-track-event-title">Order Confirmed</div><div class="portal-track-event-msg">Order ' + esc(trOrder.name) + ' was confirmed.</div><div class="portal-track-event-meta"><span>🕒 ' + esc(trOrder.createdAtFull || trOrder.createdAt || "") + '</span></div></li></ul></div></div>';
+              });
+            } else if (trOrder.trackingNumber || trOrder.trackingCompany || statusInfo.step >= 2) {
+              var extCarry = (trOrder.trackingUrl && !isShopifyStatusUrl(trOrder.trackingUrl)) ? trOrder.trackingUrl : "";
+              shipmentsHtml = '<div class="portal-track-shipment-box"><div class="portal-track-shipment-head"><div>' +
+                '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);">Courier Shipment</div>' +
+                '<div style="font-size:15px;font-weight:600;margin-top:2px;">🚚 ' + esc(trOrder.trackingCompany || trOrder.shippingMethod || "Assigned Courier") + '</div></div>' +
+                '<span class="portal-status-pill ' + statusInfo.pillClass + '">● ' + esc(statusInfo.badge) + '</span></div>' +
+                (trOrder.trackingNumber || extCarry ? '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">' +
+                  (trOrder.trackingNumber ? '<div class="portal-track-number-pill"><span style="font-size:11px;color:var(--portal-muted);text-transform:uppercase;font-family:var(--portal-font-modern);">Tracking #</span><span>' + esc(trOrder.trackingNumber) + '</span><button type="button" class="portal-track-copy-btn portal-embed-copy-track" data-tracking-number="' + esc(trOrder.trackingNumber) + '">Copy</button></div>' : '') +
+                  (extCarry ? '<a href="' + esc(extCarry) + '" target="_blank" rel="noopener noreferrer" class="portal-order-action" style="margin:0;background:#FFFFFF;color:var(--portal-primary)!important;border:1px solid var(--portal-border);font-size:12px;padding:5px 12px;">Track on ' + esc(trOrder.trackingCompany || "Carrier Site") + ' ↗</a>' : '') +
+                  '</div>' : '') +
+                '<div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--portal-border);"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);margin-bottom:8px;">Courier Scan &amp; Shipment Updates</div><ul class="portal-track-timeline">' +
+                '<li class="portal-track-event is-latest"><div class="portal-track-event-title">Dispatched via ' + esc(trOrder.trackingCompany || "Courier Partner") + '</div><div class="portal-track-event-msg">' + (trOrder.trackingNumber ? 'Tracking reference ' + esc(trOrder.trackingNumber) + ' assigned.' : 'Your shipment has been fulfilled.') + '</div>' + (trOrder.shippedAt ? '<div class="portal-track-event-meta"><span>🕒 ' + esc(trOrder.shippedAt) + '</span></div>' : '') + '</li>' +
+                '<li class="portal-track-event"><div class="portal-track-event-title">Order Confirmed</div><div class="portal-track-event-msg">Order ' + esc(trOrder.name) + ' was confirmed.</div><div class="portal-track-event-meta"><span>🕒 ' + esc(trOrder.createdAtFull || trOrder.createdAt || "") + '</span></div></li></ul></div></div>';
+            } else {
+              shipmentsHtml = '<div class="portal-track-shipment-box"><div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;"><span style="font-size:20px;">📦</span><div><div style="font-size:14px;font-weight:600;">Preparing Shipment</div><div style="font-size:12.5px;color:var(--portal-muted);">Tracking number and courier scans will appear here once dispatched.</div></div></div>' +
+                '<div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--portal-border);"><ul class="portal-track-timeline"><li class="portal-track-event is-latest"><div class="portal-track-event-title">Order Confirmed</div><div class="portal-track-event-msg">Order ' + esc(trOrder.name) + ' received and queued for fulfillment.</div><div class="portal-track-event-meta"><span>🕒 ' + esc(trOrder.createdAtFull || trOrder.createdAt || "") + '</span></div></li></ul></div></div>';
+            }
+
+            var summaryItemsHtml = (trOrder.lineItems || []).map(function (it) {
+              return '<div class="portal-track-summary-item">' +
+                '<div style="display:flex;align-items:center;gap:10px;min-width:0;">' +
+                '<div class="portal-track-thumb-wrap">' + (it.image ? '<img src="' + esc(it.image) + '" alt="' + esc(it.title) + '" />' : '<span style="font-size:18px;">📦</span>') + '<span class="portal-track-qty-badge">' + (it.quantity || 1) + '</span></div>' +
+                '<div style="min-width:0;"><div style="font-size:13.5px;font-weight:600;line-height:1.3;">' + esc(it.title) + '</div>' + (it.variantTitle ? '<div style="font-size:11.5px;color:var(--portal-muted);">' + esc(it.variantTitle) + '</div>' : '') + '</div></div>' +
+                '<div style="font-size:13.5px;font-weight:600;white-space:nowrap;">' + esc(it.lineTotal || it.unitPrice || it.price || "") + '</div></div>';
+            }).join("");
+
+            var payGateway = (liveData && liveData.paymentGatewayNames && liveData.paymentGatewayNames.length) ? liveData.paymentGatewayNames.join(", ") : (trOrder.paymentMethod || "Online Payment");
+
+            return '<div class="portal-order-track-detail is-active">' +
+              '<div class="portal-track-topbar">' +
+              '<button type="button" class="portal-order-action portal-embed-back-orders" style="background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);margin:0;font-size:12px;padding:7px 14px;cursor:pointer;">← Back to All Orders</button>' +
+              '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+              '<button type="button" class="portal-order-action portal-embed-refresh-track" data-order-id="' + esc(trOrder.id || trOrder.orderNumber) + '" style="background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);margin:0;font-size:12px;padding:7px 12px;cursor:pointer;">↻ Refresh</button>' +
+              '<button type="button" class="portal-order-action portal-embed-view-invoice" data-order-id="' + esc(trOrder.id || trOrder.orderNumber) + '" style="margin:0;font-size:12px;padding:7px 14px;cursor:pointer;">📄 View Invoice</button>' +
+              '</div></div>' +
+              '<div class="portal-track-hero-card">' +
+              '<div class="portal-track-hero-left">' +
+              '<div class="portal-track-check-badge' + (statusInfo.isDelivered ? ' is-delivered' : (statusInfo.isCancelled ? ' is-cancelled' : '')) + '">' + (statusInfo.isCancelled ? '✕' : (statusInfo.isDelivered ? '✓' : (statusInfo.step >= 2 ? '🚚' : '✓'))) + '</div>' +
+              '<div><div style="font-size:12px;color:var(--portal-muted);">Confirmation ' + esc(trOrder.name || "#" + trOrder.orderNumber) + ' &bull; Placed ' + esc(trOrder.createdAt || "") + '</div>' +
+              '<div style="font-family:var(--portal-heading-font);font-size:23px;line-height:1.15;margin-top:2px;">Thank you, ' + esc(customerData.firstName || sAddr.name || "Valued Customer") + '!</div></div></div>' +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+              '<span class="portal-status-pill ' + (trOrder.financialStatus === "Paid" ? "fulfilled" : "unfulfilled") + '">● ' + esc(trOrder.financialStatus || "Paid") + '</span>' +
+              '<span class="portal-status-pill ' + statusInfo.pillClass + '">● ' + esc(statusInfo.badge) + '</span>' +
+              '</div></div>' +
+              '<div class="portal-track-grid">' +
+              '<div class="portal-track-col">' +
+              '<div class="portal-track-card"><h3 class="portal-track-card-title">' + esc(statusInfo.headline) + '</h3><p class="portal-track-status-sub">' + esc(statusInfo.sub) + '</p><div class="portal-track-stepper">' + stepperHtml + '</div></div>' +
+              '<div class="portal-track-card"><div class="portal-track-card-header"><div><h3 class="portal-track-card-title">Courier &amp; Shipment Tracking</h3><p class="portal-track-status-sub" style="margin-top:2px;">Live carrier reference and delivery scan updates</p></div></div>' + shipmentsHtml + '</div>' +
+              '<div class="portal-track-card"><div class="portal-track-card-header"><h3 class="portal-track-card-title">Order Details</h3></div><div class="portal-track-details-grid">' +
+              '<div><div class="portal-track-detail-label">Contact Information</div><div class="portal-track-detail-val">' + esc(customerData.email || "-") + (sAddr.phone || customerData.phone ? '<div style="color:var(--portal-muted);margin-top:2px;">' + esc(sAddr.phone || customerData.phone) + '</div>' : '') + '</div></div>' +
+              '<div><div class="portal-track-detail-label">Payment</div><div class="portal-track-detail-val"><strong>' + esc(trOrder.financialStatus || "Paid") + '</strong> &mdash; ' + esc(formatOrderPrice(trOrder.totalPrice, trOrder.currency, trOrder.currencySymbol)) + '<div style="color:var(--portal-muted);margin-top:2px;">' + esc(payGateway) + '</div></div></div>' +
+              '<div><div class="portal-track-detail-label">Shipping Address</div><div class="portal-track-detail-val" style="color:var(--portal-muted);"><strong style="color:var(--portal-text);">' + esc(sAddr.name || customerData.name || "") + '</strong><br/>' + (sAddr.address1 ? esc(sAddr.address1) + '<br/>' : '') + (sAddr.address2 ? esc(sAddr.address2) + '<br/>' : '') + (sAddr.city ? esc(sAddr.city) + ', ' + esc(sAddr.province || "") + ' ' + esc(sAddr.zip || "") + '<br/>' : '') + esc(sAddr.country || "") + '</div></div>' +
+              '<div><div class="portal-track-detail-label">Billing Address</div><div class="portal-track-detail-val" style="color:var(--portal-muted);"><strong style="color:var(--portal-text);">' + esc(bAddr.name || customerData.name || "") + '</strong><br/>' + (bAddr.address1 ? esc(bAddr.address1) + '<br/>' : '') + (bAddr.address2 ? esc(bAddr.address2) + '<br/>' : '') + (bAddr.city ? esc(bAddr.city) + ', ' + esc(bAddr.province || "") + ' ' + esc(bAddr.zip || "") + '<br/>' : '') + esc(bAddr.country || "") + '</div></div>' +
+              '<div style="grid-column:1/-1;padding-top:10px;border-top:1px solid var(--portal-border-light);"><div class="portal-track-detail-label">Shipping Method</div><div class="portal-track-detail-val">' + esc(trOrder.shippingMethod || "Standard Delivery") + '</div></div>' +
+              '</div></div>' +
+              '</div>' +
+              '<div class="portal-track-col">' +
+              '<div class="portal-track-card"><div class="portal-track-card-header"><h3 class="portal-track-card-title">Order Summary</h3><span style="font-size:12px;color:var(--portal-muted);">' + (trOrder.lineItems || []).length + ' item' + ((trOrder.lineItems || []).length !== 1 ? 's' : '') + '</span></div>' +
+              summaryItemsHtml +
+              '<div class="portal-track-summary-totals">' +
+              '<div class="portal-track-summary-row"><span>Subtotal</span><span>' + esc(trOrder.subtotalPrice || trOrder.totalPrice) + '</span></div>' +
+              '<div class="portal-track-summary-row"><span>Shipping</span><span>' + (trOrder.shippingPrice && trOrder.shippingPrice !== "₹0.00" && trOrder.shippingPrice !== "$0.00" && trOrder.shippingPrice !== "0.00" ? esc(trOrder.shippingPrice) : 'Free') + '</span></div>' +
+              '<div class="portal-track-summary-row"><span>Taxes</span><span>' + (trOrder.taxPrice && trOrder.taxPrice !== "₹0.00" && trOrder.taxPrice !== "$0.00" && trOrder.taxPrice !== "0.00" ? esc(trOrder.taxPrice) : 'Included') + '</span></div>' +
+              '<div class="portal-track-summary-grand"><span>Total (' + esc(trOrder.currency || "") + ')</span><span style="font-family:var(--portal-heading-font);font-size:21px;color:var(--portal-primary);">' + esc(formatOrderPrice(trOrder.totalPrice, trOrder.currency, trOrder.currencySymbol)) + '</span></div>' +
+              '</div></div>' +
+              '</div></div></div>';
           }
         }
-      }, { passive: false });
 
-      // Mouse drag-to-scroll support
-      var isDown = false;
-      var mouseStartX = 0;
-      var scrollInitial = 0;
-      navMenu.addEventListener("mousedown", function (e) {
-        isDown = true;
-        mouseStartX = e.pageX - navMenu.offsetLeft;
-        scrollInitial = navMenu.scrollLeft;
-      });
-      window.addEventListener("mouseup", function () { isDown = false; });
-      navMenu.addEventListener("mousemove", function (e) {
-        if (!isDown) return;
-        e.preventDefault();
-        var x = e.pageX - navMenu.offsetLeft;
-        var walk = (x - mouseStartX) * 1.5;
-        navMenu.scrollLeft = scrollInitial - walk;
-      });
+        // Check if viewing specific invoice
+        if (activeInvoiceOrderId) {
+          var cleanTarget = String(activeInvoiceOrderId).trim();
+          var digitsTarget = cleanTarget.replace(/\D/g, "");
+          var invOrder = orders.filter(function (x) {
+            var xId = String(x.id || "").trim();
+            var xNum = String(x.orderNumber || "").trim();
+            var xName = String(x.name || "").trim();
+            return (xId && (xId === cleanTarget || (digitsTarget && xId.replace(/\D/g, "") === digitsTarget))) ||
+              (xNum && (xNum === cleanTarget || (digitsTarget && xNum === digitsTarget))) ||
+              (xName && (xName === cleanTarget || (digitsTarget && xName.replace(/\D/g, "") === digitsTarget)));
+          })[0];
+
+          if (!invOrder) {
+            var idx = parseInt(cleanTarget, 10);
+            if (!isNaN(idx) && orders[idx - 1]) {
+              invOrder = orders[idx - 1];
+            } else if (orders.length === 1) {
+              invOrder = orders[0];
+            }
+          }
+
+          if (invOrder) {
+            var fPill = invOrder.fulfillmentStatus === "Fulfilled" ? "fulfilled" : "unfulfilled";
+            var bAddr = invOrder.billingAddress || {};
+            var sAddr = invOrder.shippingAddress || {};
+            var itemsTableHtml = (invOrder.lineItems || []).map(function (it) {
+              return '<tr style="border-bottom:1px solid var(--portal-border-light);">' +
+                '<td style="padding:12px 10px;vertical-align:middle;">' +
+                '<div style="font-family:var(--portal-font-editorial);font-size:15px;font-weight:500;color:var(--portal-text);">' + esc(it.title) + '</div>' +
+                (it.variantTitle ? '<div style="font-size:12px;color:var(--portal-muted);margin-top:2px;">Variant: ' + esc(it.variantTitle) + '</div>' : '') +
+                '</td>' +
+                '<td style="padding:12px 10px;font-size:12px;color:var(--portal-muted);text-align:center;vertical-align:middle;">' + esc(it.sku || "—") + '</td>' +
+                '<td style="padding:12px 10px;text-align:right;vertical-align:middle;">' + esc(it.unitPrice || it.price) + '</td>' +
+                '<td style="padding:12px 10px;font-weight:600;text-align:center;vertical-align:middle;">' + it.quantity + '</td>' +
+                '<td style="padding:12px 10px;font-weight:600;color:var(--portal-primary);text-align:right;vertical-align:middle;">' + esc(it.lineTotal || it.price) + '</td>' +
+                '</tr>';
+            }).join("");
+
+            var trackLink = '<button type="button" class="portal-order-action portal-embed-track-order" data-order-id="' + esc(invOrder.id || invOrder.orderNumber) + '" style="margin-top:0;background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);font-size:12px;padding:6px 14px;cursor:pointer;">🚚 Track Courier</button>';
+
+            return '<div class="portal-order-invoice-detail is-active">' +
+              '<div class="portal-invoice-nav-bar" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:10px;">' +
+              '<button type="button" class="portal-order-action portal-embed-back-orders" style="background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);margin-top:0;font-size:12px;padding:7px 16px;font-weight:600;cursor:pointer;">← Back to All Orders</button>' +
+              '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+              '<button type="button" class="portal-order-action portal-embed-print-invoice" style="margin-top:0;font-size:12px;padding:7px 16px;font-weight:600;cursor:pointer;">🖨️ Download / Print Invoice</button>' +
+              trackLink +
+              '</div></div>' +
+
+              '<div class="portal-invoice-paper" id="portal-embed-invoice-doc" data-order-name="' + esc(invOrder.name || "#" + invOrder.orderNumber) + '" style="background:#FFFFFF;border:1px solid var(--portal-border);border-radius:var(--portal-radius);padding:22px 20px;box-shadow:var(--portal-shadow);">' +
+              '<!-- Header -->' +
+              '<div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:18px;padding-bottom:20px;border-bottom:1px solid var(--portal-gold-border);">' +
+              '<div>' +
+              '<div style="font-family:var(--portal-heading-font);font-size:30px;color:var(--portal-primary);letter-spacing:0.06em;line-height:1.1;">' + esc(portalConfig.portalTitle || "OFFICIAL INVOICE") + '</div>' +
+              '<div style="font-size:12px;color:var(--portal-muted);margin-top:4px;font-weight:500;">Official Tax Invoice & Order Receipt</div>' +
+              '</div>' +
+              '<div style="text-align:right;">' +
+              '<div style="display:inline-block;background:#FAF7F2;border:1px solid var(--portal-gold-border);padding:4px 10px;border-radius:6px;font-size:11px;font-weight:700;color:var(--portal-gold-dark);text-transform:uppercase;letter-spacing:0.08em;margin-bottom:6px;">Tax Invoice</div>' +
+              '<div style="font-family:var(--portal-heading-font);font-size:24px;color:var(--portal-text);line-height:1.15;">' + esc(invOrder.name || "#" + invOrder.orderNumber) + '</div>' +
+              '<div style="font-size:12px;color:var(--portal-muted);margin-top:4px;">Placed on ' + esc(invOrder.createdAt || "") + '</div>' +
+              '<div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px;">' +
+              '<span class="portal-status-pill ' + (invOrder.financialStatus === "Paid" ? "paid" : "unfulfilled") + '">● ' + esc(invOrder.financialStatus || "Paid") + '</span>' +
+              '<span class="portal-status-pill ' + fPill + '">● ' + esc(invOrder.fulfillmentStatus || "Processing") + '</span>' +
+              '</div></div></div>' +
+
+              '<!-- Address Grid -->' +
+              '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:18px;margin:20px 0;padding:16px;background:#FAF7F2;border:1px solid var(--portal-border);border-radius:var(--portal-radius-sm);">' +
+              '<div>' +
+              '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:var(--portal-gold-dark);margin-bottom:6px;">Billed To</div>' +
+              '<div style="font-size:14px;font-weight:600;color:var(--portal-text);">' + esc(bAddr.name || customerData.name || customerData.firstName) + '</div>' +
+              '<div style="font-size:13px;color:var(--portal-muted);line-height:1.5;margin-top:4px;">' +
+              (bAddr.address1 ? esc(bAddr.address1) + '<br/>' : '') +
+              (bAddr.address2 ? esc(bAddr.address2) + '<br/>' : '') +
+              (bAddr.city ? esc(bAddr.city) + ', ' + esc(bAddr.province || "") + ' ' + esc(bAddr.zip || "") + '<br/>' : '') +
+              esc(bAddr.country || "") +
+              (bAddr.phone ? '<br/>Phone: ' + esc(bAddr.phone) : '') +
+              '</div></div>' +
+
+              '<div>' +
+              '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:var(--portal-gold-dark);margin-bottom:6px;">Shipped To</div>' +
+              '<div style="font-size:14px;font-weight:600;color:var(--portal-text);">' + esc(sAddr.name || customerData.name || customerData.firstName) + '</div>' +
+              '<div style="font-size:13px;color:var(--portal-muted);line-height:1.5;margin-top:4px;">' +
+              (sAddr.address1 ? esc(sAddr.address1) + '<br/>' : '') +
+              (sAddr.address2 ? esc(sAddr.address2) + '<br/>' : '') +
+              (sAddr.city ? esc(sAddr.city) + ', ' + esc(sAddr.province || "") + ' ' + esc(sAddr.zip || "") + '<br/>' : '') +
+              esc(sAddr.country || "") +
+              (sAddr.phone ? '<br/>Phone: ' + esc(sAddr.phone) : '') +
+              '</div></div>' +
+
+              '<div>' +
+              '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:var(--portal-gold-dark);margin-bottom:6px;">Dispatch Details</div>' +
+              '<div style="font-size:13px;color:var(--portal-text);line-height:1.5;">' +
+              '<div><strong>Payment Mode:</strong> ' + esc(invOrder.financialStatus || "Paid") + '</div>' +
+              '<div style="margin-top:4px;"><strong>Delivery Method:</strong> ' + esc(invOrder.shippingMethod || "Standard Delivery") + '</div>' +
+              (invOrder.trackingCompany ? '<div style="margin-top:4px;"><strong>Courier:</strong> ' + esc(invOrder.trackingCompany) + '</div>' : '') +
+              (invOrder.trackingNumber ? '<div style="margin-top:2px;"><strong>Tracking #:</strong> ' + esc(invOrder.trackingNumber) + '</div>' : '') +
+              '</div></div></div>' +
+
+              '<!-- Items Table -->' +
+              '<div style="overflow-x:auto;">' +
+              '<table style="width:100%;border-collapse:collapse;text-align:left;margin:18px 0;">' +
+              '<thead><tr style="background:#FAF7F2;border-top:1px solid var(--portal-border);border-bottom:1px solid var(--portal-border);">' +
+              '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);">Item & Specification</th>' +
+              '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);text-align:center;">SKU</th>' +
+              '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);text-align:right;">Unit Price</th>' +
+              '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);text-align:center;">Qty</th>' +
+              '<th style="padding:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);text-align:right;">Total</th>' +
+              '</tr></thead>' +
+              '<tbody>' + itemsTableHtml + '</tbody>' +
+              '</table></div>' +
+
+              '<!-- Calculations -->' +
+              '<div style="display:flex;justify-content:flex-end;margin:18px 0;">' +
+              '<div style="width:100%;max-width:360px;background:#FAF7F2;border:1px solid var(--portal-border);border-radius:var(--portal-radius-sm);padding:16px;">' +
+              '<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--portal-muted);margin-bottom:6px;"><span>Subtotal</span><span>' + esc(invOrder.subtotalPrice || invOrder.totalPrice) + '</span></div>' +
+              (invOrder.discounts && invOrder.discounts !== "₹0.00" && invOrder.discounts !== "$0.00" && invOrder.discounts !== "0.00" ? '<div style="display:flex;justify-content:space-between;font-size:13px;color:#166534;margin-bottom:6px;"><span>Offers &amp; Discounts Applied</span><span>-' + esc(invOrder.discounts) + '</span></div>' : '') +
+              '<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--portal-muted);margin-bottom:6px;"><span>Insured Shipping</span><span>' + (invOrder.shippingPrice && invOrder.shippingPrice !== "₹0.00" && invOrder.shippingPrice !== "$0.00" && invOrder.shippingPrice !== "0.00" ? esc(invOrder.shippingPrice) : 'Complimentary (Free)') + '</span></div>' +
+              '<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--portal-muted);margin-bottom:8px;"><span>Taxes (GST / VAT)</span><span>' + (invOrder.taxPrice && invOrder.taxPrice !== "₹0.00" && invOrder.taxPrice !== "$0.00" && invOrder.taxPrice !== "0.00" ? esc(invOrder.taxPrice) : 'Included') + '</span></div>' +
+              '<div style="border-top:1px solid var(--portal-gold-border);padding-top:10px;margin-top:6px;display:flex;justify-content:space-between;align-items:baseline;">' +
+              '<span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);">Invoice Grand Total</span>' +
+              '<span style="font-family:var(--portal-heading-font);font-size:22px;color:var(--portal-primary);">' + esc(invOrder.totalPrice) + '</span>' +
+              '</div>' +
+              '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--portal-muted);margin-top:6px;padding-top:6px;border-top:1px dashed var(--portal-border-light);"><span>Amount Paid</span><span style="font-weight:600;color:var(--portal-text);">' + esc(invOrder.totalPrice) + '</span></div>' +
+              '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--portal-muted);margin-top:4px;"><span>Balance Remaining</span><span style="font-weight:600;color:#166534;">' + (invOrder.currencySymbol || "$") + '0.00</span></div>' +
+              '</div></div>' +
+
+              '<!-- Footer -->' +
+              '<div class="portal-invoice-footer-strip" style="border-top:1px dashed var(--portal-gold-border);padding-top:10px;margin-top:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">' +
+              '<div style="font-size:11px;color:var(--portal-muted);line-height:1.45;">Thank you for choosing ' + esc(portalConfig.portalTitle || "our store") + '.</div>' +
+              '<div style="font-size:11px;color:var(--portal-muted);text-align:right;">Generated via Customer Account Portal &bull; System Verified</div>' +
+              '</div></div></div>';
+          }
+        }
+
+        return '<div><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;"><div><h2 class="portal-pane-title">Orders History</h2><p class="portal-pane-subtitle">' + orders.length + ' order' + (orders.length > 1 ? "s" : "") + ' recorded in your account.</p></div>' +
+          '<a href="' + marketPrefix + '/collections/all" class="portal-order-action" style="margin-top:0;font-size:12px;padding:6px 14px;">Explore New Arrivals ↗</a></div><hr class="portal-divider" />' +
+          orders.map(function (o) {
+            var fPill = o.fulfillmentStatus === "Fulfilled" ? "fulfilled" : "unfulfilled";
+            var orderPrice = formatOrderPrice(o.totalPrice, o.currency, o.currencySymbol);
+            var itemsHtml = (o.lineItems || []).map(function (it) {
+              var itPrice = formatOrderPrice(it.lineTotal || it.unitPrice || it.price, o.currency, o.currencySymbol);
+              return '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;">' +
+                '<div><span style="font-family:var(--portal-font-editorial);font-size:16px;font-weight:500;">' + esc(it.title) + '</span>' +
+                '<span style="font-size:12px;color:var(--portal-muted);margin-left:6px;">&times; ' + it.quantity + '</span></div>' +
+                '<span style="font-weight:600;font-size:14px;">' + itPrice + '</span></div>';
+            }).join("");
+            var viewInvBtn = '<button type="button" class="portal-order-action portal-embed-view-invoice" data-order-id="' + esc(o.id || o.orderNumber) + '" style="margin-top:0;font-size:12px;padding:6px 14px;font-weight:600;cursor:pointer;">📄 View Invoice & Details</button>';
+            var trackBtn = '<button type="button" class="portal-order-action portal-embed-track-order" data-order-id="' + esc(o.id || o.orderNumber) + '" style="margin-top:0;background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);font-size:12px;padding:6px 12px;cursor:pointer;">🚚 Track Courier</button>';
+            var inquiryBtn = portalConfig.supportUrl ? '<a href="' + esc(portalConfig.supportUrl) + '" target="_blank" rel="noopener" class="portal-order-action" style="margin-top:0;background:#FFFFFF;color:var(--portal-text)!important;border:1px solid var(--portal-border);font-size:12px;padding:6px 12px;">💬 Contact Support</a>' : '';
+            return '<div class="portal-order-card">' +
+              '<div class="portal-order-header"><div><span class="portal-order-name">' + esc(o.name || "#" + o.orderNumber) + '</span>' +
+              '<div style="font-size:12px;color:var(--portal-muted);margin-top:2px;">Placed on ' + esc(o.createdAt || "") + '</div></div>' +
+              '<span class="portal-order-price">' + orderPrice + '</span></div>' +
+              '<div class="portal-order-meta"><span class="portal-status-pill ' + fPill + '">● ' + esc(o.fulfillmentStatus || "Processing") + '</span><span>Payment: ' + esc(o.financialStatus || "Paid") + '</span></div>' +
+              (itemsHtml ? '<div class="portal-order-items">' + itemsHtml + '</div>' : '') +
+              '<div style="display:flex;gap:8px;margin-top:14px;padding-top:10px;border-top:1px solid var(--portal-border-light);flex-wrap:wrap;">' + viewInvBtn + trackBtn + inquiryBtn + '</div>' +
+              '</div>';
+          }).join("") + '</div>';
+      }
+      var isCircle = activeTab === "circle" || activeTab === "vip-rewards" || activeTab === (portalConfig.circlePageUrl || "vip-rewards") || activeTab.indexOf("progress-bar") !== -1 || activeTab.indexOf("circle") !== -1;
+      if (isCircle) {
+        var rawTarget = portalConfig.circlePageUrl || "vip-rewards";
+        var cleanHandle = rawTarget.replace(/^https?:\/\/[^/]+/i, "").replace(/^\/?pages\//i, "").replace(/^\/+|\/+$/g, "").split("?")[0].split("#")[0] || "vip-rewards";
+        var circleHref = marketPrefix + "/pages/" + cleanHandle;
+        setTimeout(function () {
+          var container = document.getElementById("portal-embed-circle-content");
+          var loader = document.getElementById("portal-embed-circle-loading");
+          var frame = document.getElementById("portal-embed-circle-frame");
+          if (!container) return;
+          function reapplyEmbedCustomCss(targetFrame) {
+            try {
+              var customEl = document.getElementById("portal-portal-custom-css");
+              if (!customEl || !customEl.textContent.trim()) return;
+              if (document.body) document.body.appendChild(customEl);
+              if (targetFrame) {
+                var injectFrame = function () {
+                  try {
+                    var fDoc = targetFrame.contentDocument || (targetFrame.contentWindow && targetFrame.contentWindow.document);
+                    if (!fDoc || (!fDoc.body && !fDoc.head)) return;
+                    var targetParent = fDoc.body || fDoc.head;
+                    var st = fDoc.getElementById("portal-custom-css-iframe");
+                    if (!st) {
+                      st = fDoc.createElement("style");
+                      st.id = "portal-custom-css-iframe";
+                    }
+                    st.textContent = customEl.textContent;
+                    targetParent.appendChild(st);
+                  } catch (e) { }
+                };
+                targetFrame.addEventListener("load", injectFrame);
+                injectFrame();
+                setTimeout(injectFrame, 300);
+              }
+            } catch (e) { }
+          }
+          function runEmbedScripts(el) {
+            try {
+              el.querySelectorAll("script").forEach(function (oldS) {
+                var newS = document.createElement("script");
+                Array.prototype.slice.call(oldS.attributes).forEach(function (a) { newS.setAttribute(a.name, a.value); });
+                if (oldS.textContent) newS.textContent = oldS.textContent;
+                if (oldS.parentNode) oldS.parentNode.replaceChild(newS, oldS);
+              });
+            } catch (e) { }
+          }
+          fetch(circleHref).then(function (r) { return r.text(); }).then(function (html) {
+            var parser = new DOMParser();
+            var doc = parser.parseFromString(html, "text/html");
+            var main = doc.querySelector("#MainContent .rte") || doc.querySelector("main .rte") || doc.querySelector("#MainContent") || doc.querySelector("main");
+            if (main) {
+              var unwanted = main.querySelectorAll("header, footer, nav, .announcement-bar, #shopify-section-header, #shopify-section-footer, .header-wrapper, .footer");
+              unwanted.forEach(function (u) { u.remove(); });
+              if (main.textContent.trim().length > 10 || main.querySelector("img, svg, video, form, table, [class*='loyalty'], [class*='progress'], [class*='tier']")) {
+                container.innerHTML = main.innerHTML;
+                if (loader) loader.style.display = "none";
+                container.style.display = "block";
+                runEmbedScripts(container);
+                reapplyEmbedCustomCss(null);
+                setTimeout(function () { reapplyEmbedCustomCss(null); }, 250);
+                return;
+              }
+            }
+            if (loader) loader.style.display = "none";
+            if (frame) { frame.style.display = "block"; reapplyEmbedCustomCss(frame); }
+          }).catch(function () {
+            if (loader) loader.style.display = "none";
+            if (frame) { frame.style.display = "block"; reapplyEmbedCustomCss(frame); }
+          });
+        }, 50);
+
+        return '<div><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;"><div><h2 class="portal-pane-title">' + esc(portalConfig.circleTierTitle || "Customer Portal Circle") + '</h2></div>' +
+          '<a href="' + esc(circleHref) + '" target="_blank" rel="noopener" class="portal-order-action">Open Full Page ↗</a></div><hr class="portal-divider" style="margin-top:16px;margin-bottom:0;" />' +
+          '<div id="portal-embed-circle-wrapper" style="min-height:250px;">' +
+          '<div id="portal-embed-circle-loading" style="text-align:center;padding:40px 20px;color:var(--portal-muted);"><div style="font-size:28px;margin-bottom:8px;">⏳</div>Loading /pages/' + esc(cleanHandle) + '...</div>' +
+          '<div id="portal-embed-circle-content" class="rte" style="display:none;line-height:1.6;"></div>' +
+          '<iframe id="portal-embed-circle-frame" src="' + esc(circleHref) + '" style="display:none;width:100%;min-height:600px;border:1px solid #E2E8F0;border-radius:8px;" loading="lazy"></iframe>' +
+          '</div></div>';
+      }
+      if (activeTab === "addresses") {
+        var addrs = (customerData.addresses || []).slice().sort(function (a, b) {
+          return (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0);
+        });
+        return '<div><div style="display:flex;justify-content:space-between;align-items:center;gap:14px;"><div style="flex:1 1 auto;min-width:0;"><h2 class="portal-pane-title">Saved Addresses</h2><p class="portal-pane-subtitle">' + addrs.length + ' address' + (addrs.length > 1 ? "es" : "") + ' on file.</p></div><a href="' + marketPrefix + '/account/addresses" class="portal-order-action" style="flex:0 0 auto;width:auto;white-space:nowrap;margin:0 0 0 auto;">+ Manage Addresses</a></div><hr class="portal-divider" />' +
+          (!addrs.length ? '<div style="text-align:center;padding:40px 20px;"><div style="font-size:40px;margin-bottom:12px;">📍</div><p style="color:var(--portal-muted);">No shipping addresses saved yet.</p></div>' : addrs.map(function (a) {
+            return '<div class="portal-address-card"><div class="portal-address-header"><strong>' + (a.isDefault ? "Default Address" : "Address") + '</strong>' + (a.isDefault ? '<span class="portal-nav-badge success">Default</span>' : '') + '</div>' +
+              '<div style="font-size:14px;line-height:1.6;">' + (a.address1 ? esc(a.address1) + '<br/>' : '') + (a.address2 ? esc(a.address2) + '<br/>' : '') + esc(a.city || "") + ', ' + esc(a.province || "") + ' ' + esc(a.zip || "") + '<br/>' + esc(a.country || "") + '</div></div>';
+          }).join("")) + '</div>';
+      }
+      return '<div><h2 class="portal-pane-title">' + esc(activeTab) + '</h2><hr class="portal-divider" /><div style="text-align:center;padding:40px 20px;"><div style="font-size:36px;margin-bottom:12px;">🔗</div><p style="color:var(--portal-muted);">Navigating to destination...</p></div></div>';
     }
 
-    // In-App Invoice Navigation & Print Events
-    document.querySelectorAll(".portal-embed-view-invoice").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        activeInvoiceOrderId = this.getAttribute("data-order-id");
-        try { history.pushState(null, "", "#invoice-" + activeInvoiceOrderId); } catch (e) { }
-        renderPortalUI();
-        window.scrollTo({ top: 0, behavior: "smooth" });
+    function bindEvents() {
+      document.querySelectorAll(".portal-nav-item").forEach(function (el) {
+        el.addEventListener("click", function () {
+          var dest = this.getAttribute("data-dest");
+          var type = this.getAttribute("data-type");
+          var newTab = this.getAttribute("data-newtab") === "true";
+          if (type === "EXTERNAL_URL" || type === "SUPPORT_ACTION") { window.open(dest, newTab ? "_blank" : "_self"); return; }
+          if (type === "SHOPIFY_STORE") { window.location.href = dest; return; }
+          activeTab = dest;
+          activeInvoiceOrderId = null;
+          activeTrackingOrderId = null;
+          window.location.hash = dest;
+          renderPortalUI();
+        });
       });
-    });
 
-    document.querySelectorAll(".portal-embed-back-orders").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        activeInvoiceOrderId = null;
-        try { history.pushState(null, "", "#orders"); } catch (e) { }
-        renderPortalUI();
-        window.scrollTo({ top: 0, behavior: "smooth" });
+      // Horizontal swipe gesture containment (prevents dragging whole screen)
+      var navMenu = document.querySelector(".portal-nav-menu");
+      if (navMenu) {
+        var startX = 0;
+        var startY = 0;
+        navMenu.addEventListener("touchstart", function (e) {
+          if (e.touches && e.touches.length === 1) {
+            startX = e.touches[0].clientX;
+            startY = e.touches[0].clientY;
+          }
+        }, { passive: true });
+
+        navMenu.addEventListener("touchmove", function (e) {
+          if (e.touches && e.touches.length === 1) {
+            var dx = Math.abs(e.touches[0].clientX - startX);
+            var dy = Math.abs(e.touches[0].clientY - startY);
+            if (dx > dy && dx > 3) {
+              e.stopPropagation();
+            }
+          }
+        }, { passive: false });
+
+        // Mouse drag-to-scroll support
+        var isDown = false;
+        var mouseStartX = 0;
+        var scrollInitial = 0;
+        navMenu.addEventListener("mousedown", function (e) {
+          isDown = true;
+          mouseStartX = e.pageX - navMenu.offsetLeft;
+          scrollInitial = navMenu.scrollLeft;
+        });
+        window.addEventListener("mouseup", function () { isDown = false; });
+        navMenu.addEventListener("mousemove", function (e) {
+          if (!isDown) return;
+          e.preventDefault();
+          var x = e.pageX - navMenu.offsetLeft;
+          var walk = (x - mouseStartX) * 1.5;
+          navMenu.scrollLeft = scrollInitial - walk;
+        });
+      }
+
+      // In-App Invoice & Tracking Navigation & Print Events
+      document.querySelectorAll(".portal-embed-view-invoice").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          activeInvoiceOrderId = this.getAttribute("data-order-id");
+          activeTrackingOrderId = null;
+          try { history.pushState(null, "", "#invoice-" + activeInvoiceOrderId); } catch (e) { }
+          renderPortalUI();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        });
       });
-    });
+
+      document.querySelectorAll(".portal-embed-track-order").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          activeTrackingOrderId = this.getAttribute("data-order-id");
+          activeInvoiceOrderId = null;
+          try { history.pushState(null, "", "#track-" + activeTrackingOrderId); } catch (e) { }
+          renderPortalUI();
+          if (activeTrackingOrderId) fetchEmbedLiveTracking(activeTrackingOrderId, false);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        });
+      });
+
+      document.querySelectorAll(".portal-embed-back-orders").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          activeInvoiceOrderId = null;
+          activeTrackingOrderId = null;
+          try { history.pushState(null, "", "#orders"); } catch (e) { }
+          renderPortalUI();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        });
+      });
+
+      // Auto-scroll active horizontal nav item to center view
+      var activeItem = document.querySelector(".portal-nav-item.portal-active");
+      if (activeItem) {
+        setTimeout(function () {
+          activeItem.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+        }, 100);
+      }
+    }
 
     function printEmbedInvoice() {
+      if (window.__portalPrintInProgress) return;
+      window.__portalPrintInProgress = true;
+
       var docEl = document.getElementById("portal-embed-invoice-doc") || document.querySelector(".portal-invoice-paper");
       var prevTitle = document.title;
       var orderName = docEl ? (docEl.getAttribute("data-order-name") || "Invoice") : "Invoice";
+      var cleanedUp = false;
+      var fallbackTimer = null;
+
+      function finishEmbedPrintCleanup() {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        try { window.removeEventListener("afterprint", finishEmbedPrintCleanup); } catch (e) { }
+        document.body.classList.remove("portal-printing-invoice");
+        try {
+          document.title = prevTitle;
+        } catch (e) { }
+        setTimeout(function () {
+          window.__portalPrintInProgress = false;
+        }, 400);
+      }
+
       try {
         document.title = "Invoice " + orderName + " - " + esc(portalConfig.portalTitle || "Invoice");
       } catch (e) { }
 
       document.body.classList.add("portal-printing-invoice");
+      try { window.addEventListener("afterprint", finishEmbedPrintCleanup); } catch (e) { }
 
       try {
         window.print();
       } catch (err) {
         console.error("Window print error:", err);
+        finishEmbedPrintCleanup();
       }
 
-      setTimeout(function () {
-        document.body.classList.remove("portal-printing-invoice");
-        try {
-          document.title = prevTitle;
-        } catch (e) { }
-      }, 1200);
+      if (!cleanedUp) {
+        fallbackTimer = setTimeout(finishEmbedPrintCleanup, 1200);
+      }
     }
 
-    document.querySelectorAll(".portal-embed-print-invoice").forEach(function (btn) {
-      btn.addEventListener("click", function () {
+    // Global Delegated Listeners for Invoice Navigation & Print (Never lost on re-renders)
+    document.addEventListener("click", function (e) {
+      var viewBtn = e.target.closest(".portal-embed-view-invoice, .portal-btn-view-invoice");
+      if (viewBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        var orderId = (viewBtn.getAttribute("data-order-id") || "").trim();
+        activeTab = "orders";
+        activeInvoiceOrderId = orderId;
+        activeTrackingOrderId = null;
+        try { history.pushState(null, "", "#invoice-" + encodeURIComponent(orderId)); } catch (err) { }
+        renderPortalUI();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
+      var trackBtn = e.target.closest(".portal-embed-track-order, .portal-btn-track-order");
+      if (trackBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        var tOrderId = (trackBtn.getAttribute("data-order-id") || "").trim();
+        activeTab = "orders";
+        activeTrackingOrderId = tOrderId;
+        activeInvoiceOrderId = null;
+        try { history.pushState(null, "", "#track-" + encodeURIComponent(tOrderId)); } catch (err) { }
+        renderPortalUI();
+        if (tOrderId) fetchEmbedLiveTracking(tOrderId, false);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
+      var copyTrackBtn = e.target.closest(".portal-embed-copy-track");
+      if (copyTrackBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        copyEmbedTracking(copyTrackBtn.getAttribute("data-tracking-number"), copyTrackBtn);
+        return;
+      }
+
+      var refreshTrackBtn = e.target.closest(".portal-embed-refresh-track");
+      if (refreshTrackBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        var rOrderId = (refreshTrackBtn.getAttribute("data-order-id") || "").trim();
+        if (rOrderId) fetchEmbedLiveTracking(rOrderId, true);
+        return;
+      }
+
+      var backBtn = e.target.closest(".portal-embed-back-orders, .portal-btn-back-to-orders");
+      if (backBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        activeTab = "orders";
+        activeInvoiceOrderId = null;
+        activeTrackingOrderId = null;
+        try { history.pushState(null, "", "#orders"); } catch (err) { }
+        renderPortalUI();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
+      var printBtn = e.target.closest(".portal-embed-print-invoice, #portal-portal-wrapper .portal-btn-print-invoice");
+      if (printBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
         printEmbedInvoice();
-      });
+        return;
+      }
     });
 
-    // Auto-scroll active horizontal nav item to center view
-    var activeItem = document.querySelector(".portal-nav-item.portal-active");
-    if (activeItem) {
-      setTimeout(function () {
-        activeItem.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
-      }, 100);
-    }
-  }
-
-  // Global Delegated Listeners for Invoice Navigation & Print (Never lost on re-renders)
-  document.addEventListener("click", function (e) {
-    var pillBtn = e.target.closest(".portal-curr-pill");
-    if (pillBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      var card = pillBtn.closest(".portal-metric-card");
-      if (!card) return;
-      card.querySelectorAll(".portal-curr-pill").forEach(function(p) {
-        p.classList.remove("active");
-        p.style.borderColor = "var(--portal-border)";
-        p.style.backgroundColor = "#F8FAFC";
-        p.style.color = "var(--portal-text)";
-      });
-      pillBtn.classList.add("active");
-      pillBtn.style.borderColor = "var(--portal-primary)";
-      pillBtn.style.backgroundColor = "var(--portal-primary)";
-      pillBtn.style.color = "#FFFFFF";
-
-      var amt = pillBtn.getAttribute("data-amount");
-      var curr = pillBtn.getAttribute("data-currency");
-      var sym = pillBtn.getAttribute("data-symbol");
-      var label = pillBtn.getAttribute("data-label") || curr;
-
-      var displayEl = card.querySelector(".portal-metric-val");
-      if (displayEl && amt && curr && sym) {
-        displayEl.textContent = formatOrderPrice(amt, curr, sym);
+    window.addEventListener("hashchange", function () {
+      var h = window.location.hash.replace("#", "");
+      if (h && h.indexOf("track-") === 0) {
+        activeTab = "orders";
+        activeTrackingOrderId = h.replace("track-", "");
+        activeInvoiceOrderId = null;
+        renderPortalUI();
+        if (activeTrackingOrderId) fetchEmbedLiveTracking(activeTrackingOrderId, false);
+      } else if (h && h.indexOf("invoice-") === 0) {
+        activeTab = "orders";
+        activeInvoiceOrderId = h.replace("invoice-", "");
+        activeTrackingOrderId = null;
+        renderPortalUI();
+      } else if (h && ["details", "orders", "circle", "addresses"].indexOf(h) !== -1) {
+        activeTab = h;
+        activeInvoiceOrderId = null;
+        activeTrackingOrderId = null;
+        renderPortalUI();
       }
-      var subEl = card.querySelector("#portal-embed-spent-sub");
-      if (subEl) {
-        subEl.textContent = "Total spent in " + label;
-      }
-      return;
-    }
+    });
 
-    var viewBtn = e.target.closest(".portal-embed-view-invoice, .portal-btn-view-invoice");
-    if (viewBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      var orderId = (viewBtn.getAttribute("data-order-id") || "").trim();
-      activeTab = "orders";
-      activeInvoiceOrderId = orderId;
-      try { history.pushState(null, "", "#invoice-" + encodeURIComponent(orderId)); } catch (err) { }
-      renderPortalUI();
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
-
-    var backBtn = e.target.closest(".portal-embed-back-orders, .portal-btn-back-to-orders");
-    if (backBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      activeTab = "orders";
-      activeInvoiceOrderId = null;
-      try { history.pushState(null, "", "#orders"); } catch (err) { }
-      renderPortalUI();
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
-
-    var printBtn = e.target.closest(".portal-embed-print-invoice, .portal-btn-print-invoice");
-    if (printBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      printEmbedInvoice();
-      return;
-    }
-  });
-
-  window.addEventListener("hashchange", function () {
-    var h = window.location.hash.replace("#", "");
-    if (h && h.indexOf("invoice-") === 0) {
-      activeTab = "orders";
-      activeInvoiceOrderId = h.replace("invoice-", "");
-      renderPortalUI();
-    } else if (h && ["details", "orders", "circle", "addresses"].indexOf(h) !== -1) {
-      activeTab = h;
-      activeInvoiceOrderId = null;
-      renderPortalUI();
-    }
-  });
-
-  function formatPhoneWithCountryCode(rawPhone, countryName, currency) {
-    var s = String(rawPhone || "").trim();
-    if (!s) return "";
-    var compact = s.replace(/[\s\-().]/g, "");
-    if (compact.indexOf("00") === 0) compact = "+" + compact.slice(2);
-    var dialCodes = ["+977","+974","+973","+971","+968","+966","+965","+886","+880","+852","+353","+351","+254","+234","+94","+92","+91","+90","+86","+82","+81","+66","+65","+64","+63","+62","+61","+60","+55","+52","+49","+48","+47","+46","+45","+44","+43","+41","+39","+34","+33","+32","+31","+27","+20","+1"];
-    if (compact.charAt(0) === "+") {
-      for (var i = 0; i < dialCodes.length; i++) {
-        if (compact.indexOf(dialCodes[i]) === 0) {
-          var rest = compact.slice(dialCodes[i].length).replace(/\D/g, "");
-          return rest ? dialCodes[i] + " " + rest : compact;
+    function formatPhoneWithCountryCode(rawPhone, countryName, currency) {
+      var s = String(rawPhone || "").trim();
+      if (!s) return "";
+      var compact = s.replace(/[\s\-().]/g, "");
+      if (compact.indexOf("00") === 0) compact = "+" + compact.slice(2);
+      var dialCodes = ["+977", "+974", "+973", "+971", "+968", "+966", "+965", "+886", "+880", "+852", "+353", "+351", "+254", "+234", "+94", "+92", "+91", "+90", "+86", "+82", "+81", "+66", "+65", "+64", "+63", "+62", "+61", "+60", "+55", "+52", "+49", "+48", "+47", "+46", "+45", "+44", "+43", "+41", "+39", "+34", "+33", "+32", "+31", "+27", "+20", "+1"];
+      if (compact.charAt(0) === "+") {
+        for (var i = 0; i < dialCodes.length; i++) {
+          if (compact.indexOf(dialCodes[i]) === 0) {
+            var rest = compact.slice(dialCodes[i].length).replace(/\D/g, "");
+            return rest ? dialCodes[i] + " " + rest : compact;
+          }
         }
+        return compact;
       }
-      return compact;
+      var local = compact.replace(/\D/g, "").replace(/^0+/, "");
+      if (!local) return "";
+      var c = String(countryName || "").trim().toLowerCase();
+      var curr = String(currency || "").trim().toUpperCase();
+      var dial = "+91";
+      if (c === "united states" || c === "usa" || c === "canada" || curr === "USD" || curr === "CAD") dial = "+1";
+      else if (c === "united kingdom" || c === "uk" || curr === "GBP") dial = "+44";
+      else if (c === "australia" || curr === "AUD") dial = "+61";
+      else if (c === "united arab emirates" || c === "uae" || curr === "AED") dial = "+971";
+      else if (c === "singapore" || curr === "SGD") dial = "+65";
+      else if (c === "india" || curr === "INR") dial = "+91";
+      return dial + " " + local;
     }
-    var local = compact.replace(/\D/g, "").replace(/^0+/, "");
-    if (!local) return "";
-    var c = String(countryName || "").trim().toLowerCase();
-    var curr = String(currency || "").trim().toUpperCase();
-    var dial = "+91";
-    if (c === "united states" || c === "usa" || c === "canada" || curr === "USD" || curr === "CAD") dial = "+1";
-    else if (c === "united kingdom" || c === "uk" || curr === "GBP") dial = "+44";
-    else if (c === "australia" || curr === "AUD") dial = "+61";
-    else if (c === "united arab emirates" || c === "uae" || curr === "AED") dial = "+971";
-    else if (c === "singapore" || curr === "SGD") dial = "+65";
-    else if (c === "india" || curr === "INR") dial = "+91";
-    return dial + " " + local;
+
+    function esc(s) {
+      if (!s) return "";
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+    }
+
+    applyStylesAndConfig();
+    renderPortalUI();
+    fetchLatestConfig();
   }
 
-  function esc(s) {
-    if (!s) return "";
-    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initPortalEmbed);
+  } else {
+    initPortalEmbed();
   }
-
-  applyStylesAndConfig();
-  renderPortalUI();
-  fetchLatestConfig();
 })();
