@@ -24,81 +24,43 @@ import { TitleBar, useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { getPortalConfig, savePortalConfig, type MenuItemData } from "../services/portal.server";
 import { LiveStorefrontPreview } from "../components/LiveStorefrontPreview";
+import {
+  DEFAULT_PORTAL_SETTINGS,
+  parsePortalSettingsJson,
+  resolvePortalThemeTokens,
+} from "../utils/portal-theme";
+import { detectShopThemePalette } from "../services/theme-colors.server";
 
-export const DEFAULT_APP_SETTINGS = {
-  general: {
-    appStatus: true,
-    quickReorder: true,
-    cancelOrder: true,
-    totalSpent: true,
-    allOrders: true,
-    addresses: true,
-    editProfile: true,
-    downloadInvoice: true,
-    payNowButton: false,
-    addressSuggestions: true,
-    newOrderStatus: false,
-    ordersPerPage: 4,
-    returnRequest: false,
-  },
-  forYou: {
-    showRecommendations: true,
-    showRecentlyViewed: true,
-    showLoyaltyPerks: true,
-    showWishlist: true,
-  },
-  colorTypography: {
-    fullContainerBg: "#F8FAFC",
-    halfContainerBg: "#FFFFFF",
-    foreground: "#FFFFFF",
-    foregroundText: "#000000",
-    primaryBtnBg: "#008060",
-    primaryBtnText: "#FFFFFF",
-    primaryBtnHover: "#006E52",
-    secondaryBtnBg: "#F1F5F9",
-    secondaryBtnText: "#1A1A1A",
-    textColor: "#4C4D4D",
-    headingColor: "#0F172A",
-    labelColor: "#1A1A1A",
-    inputBgColor: "#F5F5F5",
-    borderColor: "#E2E8F0",
-    borderRadius: "8px",
-    inheritThemeColors: true,
-    textSize: 16,
-    headingSize: 40,
-  },
-  navigationStyle: {
-    mobileStyle: "slides" as "toggle" | "slides",
-    border: "#E5E5E5",
-    customerName: "#1A1A1A",
-    headerBg: "#FDF8F3",
-    itemsBg: "#FDF8F3",
-    itemText: "#1A1A1A",
-    activeItemBg: "#426E6D",
-    activeItemText: "#FFFFFF",
-    hoverItemBg: "#C8A962",
-    hoverItemText: "#FFFFFF",
-    menuTextSize: 15,
-  },
-  address: {
-    addressSuggestions: true,
-    fields: {
-      firstName: true,
-      lastName: true,
-      company: false,
-      address: true,
-      apartment: false,
-      city: true,
-      zip: true,
-      phone: false,
-    },
-    allowedCountries: [] as string[],
-  },
-  customFields: [
-    { id: "cf-1", label: "Date of Birth", type: "date" as const, required: false },
-    { id: "cf-2", label: "GSTIN / Tax ID", type: "text" as const, required: false },
-  ],
-};
+export const DEFAULT_APP_SETTINGS = DEFAULT_PORTAL_SETTINGS;
+
+const COLOR_TYPOGRAPHY_COLOR_KEYS = new Set([
+  "fullContainerBg",
+  "halfContainerBg",
+  "foreground",
+  "foregroundText",
+  "primaryBtnBg",
+  "primaryBtnText",
+  "primaryBtnHover",
+  "secondaryBtnBg",
+  "secondaryBtnText",
+  "textColor",
+  "headingColor",
+  "labelColor",
+  "inputBgColor",
+  "borderColor",
+]);
+
+const NAV_STYLE_COLOR_KEYS = new Set([
+  "border",
+  "customerName",
+  "headerBg",
+  "itemsBg",
+  "itemText",
+  "activeItemBg",
+  "activeItemText",
+  "hoverItemBg",
+  "hoverItemText",
+]);
 
 const COUNTRIES_LIST = [
   "Afghanistan", "Åland Islands", "Albania", "Algeria", "Andorra", "Angola", "Anguilla", "Antigua & Barbuda", "Argentina", "Armenia",
@@ -120,6 +82,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     city: "New York",
     country: "United States",
   };
+  let brandColors: any = null;
 
   try {
     const shopRes = await admin.graphql(`
@@ -131,6 +94,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
             city
             province
             country
+          }
+          brand {
+            colors {
+              primary {
+                background
+                foreground
+              }
+              secondary {
+                background
+                foreground
+              }
+            }
           }
         }
       }
@@ -155,14 +130,22 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         city: s.billingAddress?.city || "New York",
         country: s.billingAddress?.country || "United States",
       };
+      brandColors = s.brand?.colors || null;
     }
-  } catch (e) {}
+  } catch (e) { }
+
+  const parsedStoredSettings = parsePortalSettingsJson((config as any)?.baseFontSize);
+  const themePalette = await detectShopThemePalette(shop, {
+    existingDetectedPalette: parsedStoredSettings.detectedThemePalette || null,
+    brandColors,
+  });
 
   return json({
     shop,
     apiKey: process.env.SHOPIFY_API_KEY || "",
     config,
     shopDetails,
+    themePalette,
   });
 };
 
@@ -186,8 +169,20 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     let parsedSettings: any = {};
     try {
       parsedSettings = JSON.parse(settingsJson);
-    } catch (e) {}
+    } catch (e) { }
 
+    // Preserve live detected Shopify theme palette across saves
+    if (!parsedSettings.detectedThemePalette) {
+      try {
+        const existingCfg = await getPortalConfig(shop);
+        const existingParsed = parsePortalSettingsJson((existingCfg as any)?.baseFontSize);
+        if (existingParsed.detectedThemePalette) {
+          parsedSettings.detectedThemePalette = existingParsed.detectedThemePalette;
+        }
+      } catch (e) { }
+    }
+
+    const finalSettingsJson = JSON.stringify(parsedSettings);
     const primaryColor =
       parsedSettings?.colorTypography?.primaryBtnBg ||
       parsedSettings?.navigationStyle?.activeItemBg ||
@@ -216,7 +211,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       parsedSettings?.colorTypography?.borderRadius ||
       "8px";
     const inheritThemeColors =
-      parsedSettings?.colorTypography?.inheritThemeColors !== false;
+      parsedSettings?.colorTypography?.inheritThemeColors === true;
 
     const menuItemsJson = formData.get("menuItems") as string;
     let menuItems: MenuItemData[] = [];
@@ -245,7 +240,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         circlePageUrl,
         welcomeMessage,
         customCss,
-        baseFontSize: settingsJson,
+        baseFontSize: finalSettingsJson,
       },
       menuItems
     );
@@ -477,7 +472,7 @@ function RangeSlider({
 }
 
 export default function Index() {
-  const { shop, apiKey, config, shopDetails } = useLoaderData<typeof loader>();
+  const { shop, apiKey, config, shopDetails, themePalette } = useLoaderData<typeof loader>();
   const fetcher = useFetcher();
   const shopify = useAppBridge();
 
@@ -488,27 +483,52 @@ export default function Index() {
     try {
       if (config.baseFontSize && config.baseFontSize.startsWith("{")) {
         const parsed = JSON.parse(config.baseFontSize);
+        const parsedInherit =
+          parsed?.colorTypography?.inheritThemeColors !== undefined
+            ? Boolean(parsed.colorTypography.inheritThemeColors)
+            : config.inheritThemeColors !== false;
         return {
           ...DEFAULT_APP_SETTINGS,
           ...parsed,
           general: { ...DEFAULT_APP_SETTINGS.general, ...(parsed.general || {}) },
           forYou: { ...DEFAULT_APP_SETTINGS.forYou, ...(parsed.forYou || {}) },
-          colorTypography: { ...DEFAULT_APP_SETTINGS.colorTypography, ...(parsed.colorTypography || {}) },
+          colorTypography: {
+            ...DEFAULT_APP_SETTINGS.colorTypography,
+            ...(parsed.colorTypography || {}),
+            inheritThemeColors: parsedInherit,
+          },
           navigationStyle: { ...DEFAULT_APP_SETTINGS.navigationStyle, ...(parsed.navigationStyle || {}) },
           address: {
             ...DEFAULT_APP_SETTINGS.address,
             ...(parsed.address || {}),
             fields: { ...DEFAULT_APP_SETTINGS.address.fields, ...(parsed.address?.fields || {}) },
           },
+          customFields: Array.isArray(parsed.customFields)
+            ? parsed.customFields.filter(
+                (f: any) => f && f.id !== "cf-1" && f.id !== "cf-2",
+              )
+            : [],
         };
       }
-    } catch (e) {}
-    return DEFAULT_APP_SETTINGS;
+    } catch (e) { }
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      colorTypography: {
+        ...DEFAULT_APP_SETTINGS.colorTypography,
+        inheritThemeColors: config.inheritThemeColors !== false,
+      },
+    };
   })();
 
   const [settings, setSettings] = useState(initialSettings);
   const [customCss, setCustomCss] = useState<string>((config as any).customCss || "");
-  const [fontFamily, setFontFamily] = useState(config.fontFamily || "inherit");
+  const normalizedInitialFont =
+    !config.fontFamily ||
+      config.fontFamily === "inherit" ||
+      config.fontFamily.toLowerCase() === "bellefair"
+      ? "Bellefair, 'Cormorant Garamond', serif"
+      : config.fontFamily;
+  const [fontFamily, setFontFamily] = useState(normalizedInitialFont);
   const [countrySearch, setCountrySearch] = useState("");
 
   // Navigation Menus State
@@ -533,17 +553,16 @@ export default function Index() {
   const [newCustomFieldType, setNewCustomFieldType] = useState<"text" | "number" | "date" | "select">("text");
   const [newCustomFieldRequired, setNewCustomFieldRequired] = useState(false);
 
-  // Live Simulator View State
+  // Live Simulator View State (matches live storefront default: My Details)
   const [previewDevice, setPreviewDevice] = useState<"desktop" | "mobile">("desktop");
-  const [previewTab, setPreviewTab] = useState(menuItems[0]?.destination || "orders");
+  const [previewTab, setPreviewTab] = useState(menuItems[0]?.destination || "details");
   const [previewSearch, setPreviewSearch] = useState("");
 
-  // Sync preview tab with active settings tab for instant feedback
-  useEffect(() => {
-    if (selectedTab === 0) setPreviewTab("orders");
-    else if (selectedTab === 1) setPreviewTab("circle");
-    else if (selectedTab === 4) setPreviewTab("addresses");
-  }, [selectedTab]);
+  const handleSelectSettingsTab = (tabIndex: number) => {
+    setSelectedTab(tabIndex);
+    if (tabIndex === 1) setPreviewTab("vip-rewards");
+    else if (tabIndex === 4) setPreviewTab("addresses");
+  };
 
   // Drag and drop state for menu reordering
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
@@ -593,13 +612,13 @@ export default function Index() {
       {
         intent: "save_all",
         portalTitle: config.portalTitle || "Customer Account Portal",
-        primaryColor: settings.colorTypography.primaryBtnBg || settings.navigationStyle.activeItemBg || "#008060",
-        secondaryColor: settings.colorTypography.secondaryBtnBg || "#F1F5F9",
-        sidebarBgColor: settings.navigationStyle.itemsBg || "#F8FAFC",
-        cardBgColor: settings.colorTypography.halfContainerBg || "#FFFFFF",
-        borderColor: settings.colorTypography.borderColor || "#E2E8F0",
-        textColor: settings.colorTypography.textColor || "#1A1A1A",
-        headingColor: settings.colorTypography.headingColor || "#0F172A",
+        primaryColor: effectiveTokens.primaryBtnBg || effectiveTokens.navActiveBg || "#121212",
+        secondaryColor: effectiveTokens.secondaryBtnBg || "#FFFFFF",
+        sidebarBgColor: effectiveTokens.navItemsBg || "#FFFFFF",
+        cardBgColor: effectiveTokens.halfContainerBg || "#FFFFFF",
+        borderColor: effectiveTokens.borderColor || "#E5E5E5",
+        textColor: effectiveTokens.textColor || "#4C4D4D",
+        headingColor: effectiveTokens.headingColor || "#121212",
         borderRadius: settings.colorTypography.borderRadius || "8px",
         fontFamily,
         supportUrl: config.supportUrl || "",
@@ -629,18 +648,98 @@ export default function Index() {
     }));
   };
 
-  const updateColorTypography = (key: string, value: any) => {
-    setSettings((prev: any) => ({
+  const effectiveTokens = resolvePortalThemeTokens(config, settings, fontFamily, themePalette);
+
+  const snapshotThemeIntoSettings = (prev: any) => {
+    const t = resolvePortalThemeTokens(config, prev, fontFamily, themePalette);
+    return {
       ...prev,
-      colorTypography: { ...prev.colorTypography, [key]: value },
-    }));
+      colorTypography: {
+        ...prev.colorTypography,
+        fullContainerBg: t.fullContainerBg,
+        halfContainerBg: t.halfContainerBg,
+        foreground: t.foreground,
+        foregroundText: t.foregroundText,
+        primaryBtnBg: t.primaryBtnBg,
+        primaryBtnText: t.primaryBtnText,
+        primaryBtnHover: t.primaryBtnHover,
+        secondaryBtnBg: t.secondaryBtnBg,
+        secondaryBtnText: t.secondaryBtnText,
+        textColor: t.textColor,
+        headingColor: t.headingColor,
+        labelColor: t.labelColor,
+        inputBgColor: t.inputBgColor,
+        borderColor: t.borderColor,
+        inheritThemeColors: false,
+      },
+      navigationStyle: {
+        ...prev.navigationStyle,
+        border: t.navBorder,
+        customerName: t.navCustomerName,
+        headerBg: t.navHeaderBg,
+        itemsBg: t.navItemsBg,
+        itemText: t.navItemText,
+        activeItemBg: t.navActiveBg,
+        activeItemText: t.navActiveText,
+        hoverItemBg: t.navHoverBg,
+        hoverItemText: t.navHoverText,
+      },
+    };
+  };
+
+  const handleToggleInheritTheme = (enabled: boolean) => {
+    setSettings((prev: any) => {
+      if (enabled) {
+        return {
+          ...prev,
+          colorTypography: {
+            ...prev.colorTypography,
+            inheritThemeColors: true,
+          },
+        };
+      }
+      return snapshotThemeIntoSettings(prev);
+    });
+  };
+
+  const updateColorTypography = (key: string, value: any) => {
+    setSettings((prev: any) => {
+      // Editing any color while inheriting theme colors snapshots the theme palette and switches to custom mode
+      if (COLOR_TYPOGRAPHY_COLOR_KEYS.has(key) && prev.colorTypography?.inheritThemeColors) {
+        const snap = snapshotThemeIntoSettings(prev);
+        return {
+          ...snap,
+          colorTypography: {
+            ...snap.colorTypography,
+            [key]: value,
+            inheritThemeColors: false,
+          },
+        };
+      }
+      return {
+        ...prev,
+        colorTypography: { ...prev.colorTypography, [key]: value },
+      };
+    });
   };
 
   const updateNavigationStyle = (key: string, value: any) => {
-    setSettings((prev: any) => ({
-      ...prev,
-      navigationStyle: { ...prev.navigationStyle, [key]: value },
-    }));
+    setSettings((prev: any) => {
+      if (NAV_STYLE_COLOR_KEYS.has(key) && prev.colorTypography?.inheritThemeColors) {
+        const snap = snapshotThemeIntoSettings(prev);
+        return {
+          ...snap,
+          navigationStyle: {
+            ...snap.navigationStyle,
+            [key]: value,
+          },
+        };
+      }
+      return {
+        ...prev,
+        navigationStyle: { ...prev.navigationStyle, [key]: value },
+      };
+    });
   };
 
   const updateAddress = (key: string, value: any) => {
@@ -856,7 +955,7 @@ export default function Index() {
 
         {/* Top Settings Navigation Tabs */}
         <Card padding="0">
-          <Tabs tabs={tabs} selected={selectedTab} onSelect={setSelectedTab}>
+          <Tabs tabs={tabs} selected={selectedTab} onSelect={handleSelectSettingsTab}>
             <Box padding="500">
               <div
                 style={{
@@ -1057,13 +1156,13 @@ export default function Index() {
                         />
                         <SettingToggle
                           label="Recently viewed products"
-                          subLabel="Track customer browsing and display recently viewed fine jewelry"
+                          subLabel="Track customer browsing and display recently viewed products"
                           checked={settings.forYou.showRecentlyViewed}
                           onChange={(v) => updateForYou("showRecentlyViewed", v)}
                         />
                         <SettingToggle
                           label="Loyalty tier progress"
-                          subLabel="Display Circle Progress Bar milestones in account header"
+                          subLabel="Display your linked custom VIP / loyalty page in the customer portal"
                           checked={settings.forYou.showLoyaltyPerks}
                           onChange={(v) => updateForYou("showLoyaltyPerks", v)}
                         />
@@ -1083,27 +1182,56 @@ export default function Index() {
                       <Card>
                         <BlockStack gap="200">
                           <Text as="h2" variant="headingMd">
+                            Theme Color Inheritance
+                          </Text>
+                          <Divider />
+                          <SettingToggle
+                            label="Inherit active store theme colors"
+                            subLabel={
+                              settings.colorTypography.inheritThemeColors
+                                ? "Showing your Shopify theme colors until you change any color below."
+                                : "Custom colors active. Turn on to revert to your Shopify theme colors."
+                            }
+                            checked={Boolean(settings.colorTypography.inheritThemeColors)}
+                            onChange={handleToggleInheritTheme}
+                          />
+                          {!settings.colorTypography.inheritThemeColors && (
+                            <div style={{ paddingTop: "4px" }}>
+                              <Button
+                                size="slim"
+                                onClick={() => handleToggleInheritTheme(true)}
+                              >
+                                Reset to Store Theme Colors
+                              </Button>
+                            </div>
+                          )}
+                        </BlockStack>
+                      </Card>
+
+                      <Card>
+                        <BlockStack gap="200">
+                          <Text as="h2" variant="headingMd">
                             Container
                           </Text>
                           <Divider />
                           <ColorPickerField
                             label="Full Container Background"
-                            value={settings.colorTypography.fullContainerBg}
+                            value={effectiveTokens.fullContainerBg}
                             onChange={(v) => updateColorTypography("fullContainerBg", v)}
                           />
                           <ColorPickerField
                             label="Half Container Background"
-                            value={settings.colorTypography.halfContainerBg}
+                            value={effectiveTokens.halfContainerBg}
                             onChange={(v) => updateColorTypography("halfContainerBg", v)}
                           />
                           <ColorPickerField
                             label="Foreground"
-                            value={settings.colorTypography.foreground}
+                            value={effectiveTokens.foreground}
                             onChange={(v) => updateColorTypography("foreground", v)}
                           />
                           <ColorPickerField
                             label="Foreground text"
-                            value={settings.colorTypography.foregroundText}
+                            value={effectiveTokens.foregroundText}
                             onChange={(v) => updateColorTypography("foregroundText", v)}
                           />
                         </BlockStack>
@@ -1117,17 +1245,17 @@ export default function Index() {
                           <Divider />
                           <ColorPickerField
                             label="Primary background button"
-                            value={settings.colorTypography.primaryBtnBg}
+                            value={effectiveTokens.primaryBtnBg}
                             onChange={(v) => updateColorTypography("primaryBtnBg", v)}
                           />
                           <ColorPickerField
                             label="Primary button text"
-                            value={settings.colorTypography.primaryBtnText}
+                            value={effectiveTokens.primaryBtnText}
                             onChange={(v) => updateColorTypography("primaryBtnText", v)}
                           />
                           <ColorPickerField
                             label="Primary button hover"
-                            value={settings.colorTypography.primaryBtnHover}
+                            value={effectiveTokens.primaryBtnHover}
                             onChange={(v) => updateColorTypography("primaryBtnHover", v)}
                           />
                         </BlockStack>
@@ -1141,23 +1269,39 @@ export default function Index() {
                           <Divider />
                           <ColorPickerField
                             label="Text"
-                            value={settings.colorTypography.textColor}
+                            value={effectiveTokens.textColor}
                             onChange={(v) => updateColorTypography("textColor", v)}
                           />
                           <ColorPickerField
                             label="Heading"
-                            value={settings.colorTypography.headingColor}
+                            value={effectiveTokens.headingColor}
                             onChange={(v) => updateColorTypography("headingColor", v)}
                           />
                           <ColorPickerField
                             label="Label color"
-                            value={settings.colorTypography.labelColor}
+                            value={effectiveTokens.labelColor}
                             onChange={(v) => updateColorTypography("labelColor", v)}
                           />
                           <ColorPickerField
                             label="Input background color"
-                            value={settings.colorTypography.inputBgColor}
+                            value={effectiveTokens.inputBgColor}
                             onChange={(v) => updateColorTypography("inputBgColor", v)}
+                          />
+                          <RangeSlider
+                            label="Heading size"
+                            value={settings.colorTypography.headingSize || 30}
+                            min={20}
+                            max={48}
+                            unit="px"
+                            onChange={(v) => updateColorTypography("headingSize", v)}
+                          />
+                          <RangeSlider
+                            label="Body text size"
+                            value={settings.colorTypography.textSize || 15}
+                            min={12}
+                            max={22}
+                            unit="px"
+                            onChange={(v) => updateColorTypography("textSize", v)}
                           />
                         </BlockStack>
                       </Card>
@@ -1170,12 +1314,12 @@ export default function Index() {
                           <Divider />
                           <ColorPickerField
                             label="Secondary button background"
-                            value={settings.colorTypography.secondaryBtnBg || "#F1F5F9"}
+                            value={effectiveTokens.secondaryBtnBg}
                             onChange={(v) => updateColorTypography("secondaryBtnBg", v)}
                           />
                           <ColorPickerField
                             label="Secondary button text"
-                            value={settings.colorTypography.secondaryBtnText || "#1A1A1A"}
+                            value={effectiveTokens.secondaryBtnText}
                             onChange={(v) => updateColorTypography("secondaryBtnText", v)}
                           />
                         </BlockStack>
@@ -1189,7 +1333,7 @@ export default function Index() {
                           <Divider />
                           <ColorPickerField
                             label="Border color"
-                            value={settings.colorTypography.borderColor}
+                            value={effectiveTokens.borderColor}
                             onChange={(v) => updateColorTypography("borderColor", v)}
                           />
                           <Select
@@ -1238,7 +1382,7 @@ export default function Index() {
                             Custom CSS
                           </Text>
                           <Text as="p" tone="subdued">
-                            Add custom CSS rules applicable across the whole app.
+                            Add custom CSS rules synced live across Preview and your Storefront. Use selectors like <code>.portal-hero-banner</code>, <code>.portal-sidebar</code>, <code>.portal-menu-item.is-active</code>, <code>.portal-panel</code>, <code>.portal-order-card</code>, or <code>.portal-button</code>.
                           </Text>
                           <Divider />
                           <div
@@ -1252,7 +1396,7 @@ export default function Index() {
                             <textarea
                               value={customCss}
                               onChange={(e) => setCustomCss(e.target.value)}
-                              placeholder={`.ac-form-submit .ac-form-btn .ac-btn-text {\n  color: #ffffff;\n}\n#shopify-section-template {\n  color: #fff;\n}`}
+                              placeholder={`.portal-hero-banner {\n  border-radius: 0px;\n}\n.portal-button {\n  letter-spacing: 0.04em;\n}`}
                               spellCheck={false}
                               rows={8}
                               style={{
@@ -1289,7 +1433,10 @@ export default function Index() {
                                 name="mobileStyle"
                                 value="toggle"
                                 checked={settings.navigationStyle.mobileStyle === "toggle"}
-                                onChange={() => updateNavigationStyle("mobileStyle", "toggle")}
+                                onChange={() => {
+                                  updateNavigationStyle("mobileStyle", "toggle");
+                                  setPreviewDevice("mobile");
+                                }}
                               />
                               <span>Toggle (Accordion dropdown)</span>
                             </label>
@@ -1299,7 +1446,10 @@ export default function Index() {
                                 name="mobileStyle"
                                 value="slides"
                                 checked={settings.navigationStyle.mobileStyle === "slides"}
-                                onChange={() => updateNavigationStyle("mobileStyle", "slides")}
+                                onChange={() => {
+                                  updateNavigationStyle("mobileStyle", "slides");
+                                  setPreviewDevice("mobile");
+                                }}
                               />
                               <span>Slides (Linear horizontal pill bar)</span>
                             </label>
@@ -1315,22 +1465,22 @@ export default function Index() {
                           <Divider />
                           <ColorPickerField
                             label="Border"
-                            value={settings.navigationStyle.border}
+                            value={effectiveTokens.navBorder}
                             onChange={(v) => updateNavigationStyle("border", v)}
                           />
                           <ColorPickerField
                             label="Customer name"
-                            value={settings.navigationStyle.customerName}
+                            value={effectiveTokens.navCustomerName}
                             onChange={(v) => updateNavigationStyle("customerName", v)}
                           />
                           <ColorPickerField
                             label="Header background"
-                            value={settings.navigationStyle.headerBg}
+                            value={effectiveTokens.navHeaderBg}
                             onChange={(v) => updateNavigationStyle("headerBg", v)}
                           />
                           <ColorPickerField
                             label="Items background"
-                            value={settings.navigationStyle.itemsBg}
+                            value={effectiveTokens.navItemsBg}
                             onChange={(v) => updateNavigationStyle("itemsBg", v)}
                           />
                         </BlockStack>
@@ -1344,27 +1494,27 @@ export default function Index() {
                           <Divider />
                           <ColorPickerField
                             label="Text"
-                            value={settings.navigationStyle.itemText}
+                            value={effectiveTokens.navItemText}
                             onChange={(v) => updateNavigationStyle("itemText", v)}
                           />
                           <ColorPickerField
                             label="Active item background"
-                            value={settings.navigationStyle.activeItemBg}
+                            value={effectiveTokens.navActiveBg}
                             onChange={(v) => updateNavigationStyle("activeItemBg", v)}
                           />
                           <ColorPickerField
                             label="Active item Text"
-                            value={settings.navigationStyle.activeItemText}
+                            value={effectiveTokens.navActiveText}
                             onChange={(v) => updateNavigationStyle("activeItemText", v)}
                           />
                           <ColorPickerField
                             label="Hover item background"
-                            value={settings.navigationStyle.hoverItemBg}
+                            value={effectiveTokens.navHoverBg}
                             onChange={(v) => updateNavigationStyle("hoverItemBg", v)}
                           />
                           <ColorPickerField
                             label="Hover item text"
-                            value={settings.navigationStyle.hoverItemText}
+                            value={effectiveTokens.navHoverText}
                             onChange={(v) => updateNavigationStyle("hoverItemText", v)}
                           />
                         </BlockStack>
@@ -1501,10 +1651,12 @@ export default function Index() {
                   menuItems={menuItems}
                   config={config}
                   shopDetails={shopDetails}
+                  themePalette={themePalette}
                   previewDevice={previewDevice}
                   setPreviewDevice={setPreviewDevice}
                   previewTab={previewTab}
                   setPreviewTab={setPreviewTab}
+                  onAddCustomFieldClick={() => setIsCustomFieldsModalOpen(true)}
                 />
               </div>
             </Box>
@@ -1729,34 +1881,50 @@ export default function Index() {
 
             {/* List of current custom fields */}
             <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              {(settings.customFields || []).map((field: any) => (
+              {(settings.customFields || []).length === 0 ? (
                 <div
-                  key={field.id}
                   style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "10px 14px",
+                    padding: "14px",
+                    textAlign: "center",
+                    color: "#64748B",
+                    fontSize: "13px",
                     backgroundColor: "#F8FAFC",
-                    border: "1px solid #E2E8F0",
+                    border: "1px dashed #CBD5E1",
                     borderRadius: "6px",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ fontWeight: 600, fontSize: "14px" }}>{field.label}</span>
-                    <Badge>{field.type}</Badge>
-                    {field.required && <Badge tone="warning">Required</Badge>}
-                  </div>
-                  <Button
-                    size="slim"
-                    tone="critical"
-                    variant="plain"
-                    onClick={() => handleDeleteCustomField(field.id)}
-                  >
-                    Delete
-                  </Button>
+                  No custom fields added yet. Add a field below to display it in Profile Details.
                 </div>
-              ))}
+              ) : (
+                (settings.customFields || []).map((field: any) => (
+                  <div
+                    key={field.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "10px 14px",
+                      backgroundColor: "#F8FAFC",
+                      border: "1px solid #E2E8F0",
+                      borderRadius: "6px",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                      <span style={{ fontWeight: 600, fontSize: "14px" }}>{field.label}</span>
+                      <Badge>{field.type}</Badge>
+                      {field.required && <Badge tone="warning">Required</Badge>}
+                    </div>
+                    <Button
+                      size="slim"
+                      tone="critical"
+                      variant="plain"
+                      onClick={() => handleDeleteCustomField(field.id)}
+                    >
+                      Delete
+                    </Button>
+                  </div>
+                ))
+              )}
             </div>
 
             {/* Add New Custom Field Form */}
