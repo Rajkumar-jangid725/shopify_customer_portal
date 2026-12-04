@@ -17,6 +17,8 @@ import {
 import {
   buildCompleteThemePalette,
   buildPortalCssVariables,
+  getAllowedCountries,
+  isCountryAllowed,
   parsePortalSettingsJson,
   resolvePortalThemeTokens,
   scopePortalCustomCss,
@@ -26,6 +28,10 @@ import {
   detectShopThemePalette,
   invalidateThemePaletteCache,
 } from "../services/theme-colors.server";
+import {
+  FLATICON_UICONS_CSS_URL,
+  renderFlaticonHtml,
+} from "../utils/flaticon";
 
 function compactDashboardStyles(html: string): string {
   return html.replace(/<style>([\s\S]*?)<\/style>/i, (_match, css: string) => {
@@ -212,6 +218,12 @@ function toCustomerAddressGid(rawAddressId: string): string {
     : trimmed;
 }
 
+async function isSubmittedCountryAllowed(shop: string, country: string): Promise<boolean> {
+  const shopCfg = await getPortalConfig(shop);
+  const allowedCountries = getAllowedCountries(parsePortalSettingsJson((shopCfg as any)?.baseFontSize));
+  return isCountryAllowed(country, allowedCountries);
+}
+
 /**
  * App Proxy Dashboard Action
  * Handles live customer session actions:
@@ -348,6 +360,55 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       ).trim();
       const phone = formatPhoneWithCountryCode(rawPhone, phoneCountryCode);
 
+      let activeCustomFields: CustomProfileField[] = [];
+      try {
+        const portalCfg = await getPortalConfig(shop);
+        const parsedCfgSettings = parsePortalSettingsJson(portalCfg?.baseFontSize);
+        activeCustomFields = getActiveCustomFields(parsedCfgSettings);
+      } catch (e) { }
+
+      const metafieldsToSet: Array<{
+        namespace: string;
+        key: string;
+        type: string;
+        value: string;
+      }> = [];
+      const metafieldsToDelete: Array<{
+        ownerId: string;
+        namespace: string;
+        key: string;
+      }> = [];
+
+      for (const cf of activeCustomFields) {
+        const mfKey = toCustomFieldMetafieldKey(cf.id);
+        const formKey = `custom_field_${mfKey}`;
+        if (!formData.has(formKey)) continue;
+        const val = ((formData.get(formKey) as string) || "").trim();
+        if (cf.required && !val) {
+          const reqMsg = `${cf.label} is required.`;
+          if (isJson) {
+            return json({ success: false, error: reqMsg }, { status: 400 });
+          }
+          return redirect(
+            `${pathPrefix}?tab=details&error=${encodeURIComponent(reqMsg)}`,
+          );
+        }
+        if (val) {
+          metafieldsToSet.push({
+            namespace: "amolih_portal",
+            key: mfKey,
+            type: "single_line_text_field",
+            value: val,
+          });
+        } else {
+          metafieldsToDelete.push({
+            ownerId: customerGid,
+            namespace: "amolih_portal",
+            key: mfKey,
+          });
+        }
+      }
+
       const input: Record<string, any> = {
         id: customerGid,
         firstName,
@@ -355,6 +416,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       };
       if (email) input.email = email;
       if (phone) input.phone = phone;
+      if (metafieldsToSet.length > 0) input.metafields = metafieldsToSet;
 
       const response = await adminClient.graphql(
         `#graphql
@@ -390,6 +452,23 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         );
       }
 
+      if (metafieldsToDelete.length > 0) {
+        try {
+          await adminClient.graphql(
+            `#graphql
+            mutation metafieldsDelete($metafields: [MetafieldIdentifierInput!]!) {
+              metafieldsDelete(metafields: $metafields) {
+                userErrors {
+                  field
+                  message
+                }
+              }
+            }`,
+            { variables: { metafields: metafieldsToDelete } },
+          );
+        } catch (e) { }
+      }
+
       if (isJson) {
         return json({
           success: true,
@@ -414,6 +493,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         zip: ((formData.get("zip") as string) || "").trim(),
         country: ((formData.get("country") as string) || "").trim(),
       };
+      if (!(await isSubmittedCountryAllowed(shop, addressInput.country))) {
+        const errMsg = "Selected country is not allowed.";
+        if (isJson) {
+          return json({ success: false, error: errMsg }, { status: 400 });
+        }
+        return redirect(
+          `${pathPrefix}?tab=addresses&error=${encodeURIComponent(errMsg)}`,
+        );
+      }
       const rawPhone = ((formData.get("phone") as string) || "").trim();
       const phoneCountryCode = (
         (formData.get("phone_country_code") as string) || ""
@@ -516,6 +604,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         zip: ((formData.get("zip") as string) || "").trim(),
         country: ((formData.get("country") as string) || "").trim(),
       };
+      if (!(await isSubmittedCountryAllowed(shop, addressInput.country))) {
+        const errMsg = "Selected country is not allowed.";
+        if (isJson) {
+          return json({ success: false, error: errMsg }, { status: 400 });
+        }
+        return redirect(
+          `${pathPrefix}?tab=addresses&error=${encodeURIComponent(errMsg)}`,
+        );
+      }
       const rawPhone = ((formData.get("phone") as string) || "").trim();
       const phoneCountryCode = (
         (formData.get("phone_country_code") as string) || ""
@@ -1173,13 +1270,15 @@ function renderDashboardHtml({
     config.circleTierTitle || "VIP Tier Progress",
   );
 
-  // Non-blocking Google Fonts (matches Live Storefront Preview 1:1)
+  // Non-blocking Google Fonts & Flaticon UIcons (matches Live Storefront Preview 1:1)
   const baseFontHref = escapeHtml(tokens.googleFontsHref);
   const googleFontLink = `
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://cdn-uicons.flaticon.com">
 <link rel="stylesheet" href="${baseFontHref}" media="print" onload="this.media='all'">
-<noscript><link rel="stylesheet" href="${baseFontHref}"></noscript>`;
+<noscript><link rel="stylesheet" href="${baseFontHref}"></noscript>
+<link rel="stylesheet" href="${FLATICON_UICONS_CSS_URL}">`;
 
   const effectiveTab = isCircleTab(activeTab, circlePageUrl)
     ? "vip-rewards"
@@ -1191,7 +1290,7 @@ function renderDashboardHtml({
     return !isExternalItem(item) && (d === effectiveTab || (isCircleTab(d, circlePageUrl) && effectiveTab === "vip-rewards"));
   }) || menuItems[0];
   const activeMenuLabel = escapeHtml((activeMenuEntry?.label || "Account Menu").trim());
-  const activeMenuIcon = escapeHtml(activeMenuEntry?.icon || "☰");
+  const activeMenuIcon = renderFlaticonHtml(activeMenuEntry?.icon, { fallback: "fi-rr-menu-burger" });
 
   const menuHtml = menuItems
     .map((item) => {
@@ -1220,7 +1319,7 @@ function renderDashboardHtml({
       const dataAttr = !external ? ` data-portal-tab="${escapeHtml(tabKey)}"` : "";
 
       return `<a class="portal-menu-item${active ? " is-active" : ""}" href="${href}"${target}${dataAttr}>
-        <span class="portal-menu-label"><span class="portal-icon">${escapeHtml(item.icon || "✦")}</span>${escapeHtml(cleanLabel)}</span>
+        <span class="portal-menu-label"><span class="portal-icon">${renderFlaticonHtml(item.icon, { fallback: "fi-rr-sparkles" })}</span><span class="portal-menu-text">${escapeHtml(cleanLabel)}</span></span>
         ${badge}
       </a>`;
     })
@@ -1372,19 +1471,29 @@ ${googleFontLink}
     overflow: hidden;
     box-shadow: var(--portal-shadow);
   }
-  .portal-dashboard .portal-hero-banner::after {
-    content: "{{ shop.name | escape }}";
+  .portal-dashboard .portal-hero-watermark {
     position: absolute;
+    left: 20px;
     right: 20px;
-    bottom: -15px;
+    bottom: 4px;
+    display: flex;
+    justify-content: flex-end;
+    align-items: flex-end;
+    overflow: hidden;
+    pointer-events: none;
+    user-select: none;
+    line-height: 0.95;
+  }
+  .portal-dashboard .portal-hero-watermark-text {
+    display: inline-block;
     font-family: var(--portal-heading-font);
-    font-size: 80px;
+    font-size: clamp(20px, 6vw, 72px);
     font-weight: 700;
     color: var(--portal-foreground-text);
     opacity: 0.05;
-    letter-spacing: 0.25em;
-    pointer-events: none;
-    user-select: none;
+    letter-spacing: 0.1em;
+    white-space: nowrap;
+    line-height: 0.95;
   }
   .portal-dashboard .portal-hero-tag {
     display: inline-flex;
@@ -1534,8 +1643,10 @@ ${googleFontLink}
     color: var(--portal-nav-active-text);
     fill: var(--portal-nav-active-text);
   }
+  .portal-dashboard i.fi { display: inline-flex; align-items: center; justify-content: center; line-height: 1; vertical-align: middle; font-style: normal; font-weight: 400; }
+  .portal-dashboard i.fi::before { display: block; line-height: 1 !important; }
   .portal-dashboard .portal-menu-label { display: inline-flex; align-items: center; gap: 12px; }
-  .portal-dashboard .portal-icon { width: 22px; text-align: center; font-size: 17px; }
+  .portal-dashboard .portal-icon { width: 22px; display: inline-flex; align-items: center; justify-content: center; text-align: center; font-size: 16px; }
   .portal-dashboard .portal-badge {
     display: inline-flex;
     align-items: center;
@@ -1907,14 +2018,10 @@ ${googleFontLink}
     border: 1px solid var(--portal-border);
     border-radius: var(--portal-radius-lg);
     padding: 36px 36px;
-    min-height: 520px;
     box-shadow: var(--portal-shadow);
   }
-  @media (max-width: 860px) {
-    .portal-dashboard .portal-panel { min-height: auto; }
-  }
   @media (max-width: 640px) {
-    .portal-dashboard .portal-panel { padding: 24px 18px; min-height: auto; }
+    .portal-dashboard .portal-panel { padding: 24px 18px; }
   }
 
   .portal-dashboard .portal-panel-header {
@@ -2154,7 +2261,7 @@ ${googleFontLink}
     font-weight: 500;
   }
 
-  /* In-App Invoice View (Official Reference Standard) */
+  /* In-App Invoice View (Exact Shopify Default Invoice Template) */
   .portal-order-invoice-detail {
     margin-top: 8px;
     display: none;
@@ -2172,114 +2279,236 @@ ${googleFontLink}
   }
   .portal-invoice-paper {
     background: #FFFFFF;
-    border: 1px solid var(--portal-border);
-    border-radius: var(--portal-radius);
-    padding: 36px;
-    box-shadow: var(--portal-shadow);
-    color: var(--portal-text);
+    border: 1px solid #E1E3E5;
+    border-radius: 4px;
+    padding: 40px 44px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+    color: #222222;
     position: relative;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+    font-size: 14px;
+    line-height: 1.5;
+    max-width: 820px;
+    margin: 0 auto;
+  }
+  .portal-invoice-paper,
+  .portal-invoice-paper * {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+    box-sizing: border-box;
   }
   @media (max-width: 640px) {
     .portal-invoice-paper {
-      padding: 20px 16px;
+      padding: 24px 18px;
     }
   }
-  .portal-invoice-header {
+  .shopify-inv-columns {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
+    gap: 24px;
     flex-wrap: wrap;
-    gap: 20px;
-    padding-bottom: 24px;
-    border-bottom: 1px solid var(--portal-gold-border);
   }
-  .portal-invoice-brand {
-    font-family: var(--portal-heading-font);
-    font-size: 35px;
-    font-weight: 400;
-    color: var(--portal-primary);
-    letter-spacing: 0.06em;
-    line-height: 1.1;
+  .shopify-inv-title {
+    font-size: 28px !important;
+    font-weight: 700 !important;
+    color: #111111 !important;
+    margin: 0 !important;
+    line-height: 1.2 !important;
+    letter-spacing: -0.01em !important;
   }
-  .portal-invoice-brand-sub {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--portal-gold-dark);
-    text-transform: uppercase;
-    letter-spacing: 0.12em;
-    margin-top: 3px;
-  }
-  .portal-invoice-meta-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 20px;
-    margin: 24px 0;
-    padding: 20px;
-    background: #FAF7F2;
-    border: 1px solid var(--portal-border);
-    border-radius: var(--portal-radius-sm);
-  }
-  .portal-invoice-meta-title {
-    font-size: 12px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--portal-gold-dark);
-    margin-bottom: 7px;
-    font-family: var(--portal-font-modern);
-  }
-  .portal-invoice-meta-body {
+  .shopify-inv-order-meta {
+    text-align: right;
+    margin: 0;
     font-size: 14px;
-    color: var(--portal-text);
-    line-height: 1.5;
+    line-height: 1.55;
+    color: #222222;
   }
-  .portal-invoice-table {
+  .shopify-inv-order-meta strong {
+    font-weight: 600;
+    color: #111111;
+  }
+  .shopify-inv-addresses {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 24px;
+    margin-top: 24px;
+  }
+  @media (max-width: 640px) {
+    .shopify-inv-addresses {
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+    .shopify-inv-order-meta {
+      text-align: left;
+    }
+  }
+  .shopify-inv-address {
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: #222222;
+    word-break: break-word;
+  }
+  .shopify-inv-address strong {
+    display: block;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #111111;
+    margin-bottom: 4px;
+  }
+  .shopify-inv-hr {
+    border: 0;
+    border-top: 1px solid #E5E5E5;
+    margin: 24px 0;
+    height: 0;
+    background: transparent;
+  }
+  .shopify-inv-section-title {
+    font-size: 16px !important;
+    font-weight: 600 !important;
+    color: #111111 !important;
+    margin: 0 0 12px 0 !important;
+    line-height: 1.3 !important;
+    letter-spacing: 0 !important;
+  }
+  .shopify-inv-table-wrap {
+    overflow-x: auto;
+    margin: 0 0 24px 0;
+  }
+  table.shopify-inv-table.table-tabular {
     width: 100%;
     border-collapse: collapse;
+    border-spacing: 0;
+    margin: 0;
     text-align: left;
-    margin: 24px 0;
   }
-  .portal-invoice-table th {
-    background: #FAF7F2;
-    border-top: 1px solid var(--portal-border);
-    border-bottom: 1px solid var(--portal-border);
-    padding: 12px 14px;
-    font-size: 12px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--portal-gold-dark);
-    font-family: var(--portal-font-modern);
+  table.shopify-inv-table.table-tabular th {
+    background: transparent;
+    border-top: none;
+    border-bottom: 1.5px solid #222222;
+    padding: 8px 10px 10px 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #111111;
+    text-transform: none;
+    letter-spacing: 0;
+    vertical-align: bottom;
   }
-  .portal-invoice-table td {
-    padding: 15px 14px;
-    border-bottom: 1px solid var(--portal-border-light);
+  table.shopify-inv-table.table-tabular th:last-child,
+  table.shopify-inv-table.table-tabular td:last-child {
+    padding-right: 0;
+    text-align: right;
+  }
+  table.shopify-inv-table.table-tabular td {
+    padding: 12px 10px 12px 0;
+    border-bottom: 1px solid #E5E5E5;
     font-size: 14px;
-    vertical-align: middle;
+    color: #222222;
+    vertical-align: top;
   }
-  .portal-invoice-calc-box {
-    width: 100%;
-    max-width: 380px;
-    background: #FAF7F2;
-    border: 1px solid var(--portal-border);
-    border-radius: var(--portal-radius-sm);
-    padding: 20px;
+  .shopify-inv-item-title {
+    font-size: 14px;
+    font-weight: 500;
+    color: #111111;
+    line-height: 1.4;
   }
-  .portal-invoice-calc-row {
+  .shopify-inv-subdued,
+  .subduedText {
+    color: #666666;
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+  .shopify-inv-summary-row {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    font-size: 14px;
-    color: var(--portal-text-muted);
-    margin-bottom: 8px;
-  }
-  .portal-invoice-calc-total {
-    border-top: 1px solid var(--portal-gold-border);
-    padding-top: 10px;
+    align-items: flex-start;
+    gap: 28px;
     margin-top: 8px;
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
+  }
+  .shopify-inv-notes-col {
+    flex: 1 1 46%;
+    min-width: 200px;
+    font-size: 13.5px;
+    color: #222222;
+    line-height: 1.55;
+  }
+  .shopify-inv-totals-col {
+    flex: 1 1 48%;
+    max-width: 340px;
+    margin-left: auto;
+  }
+  @media (max-width: 640px) {
+    .shopify-inv-summary-row {
+      flex-direction: column;
+      gap: 20px;
+    }
+    .shopify-inv-totals-col {
+      width: 100%;
+      max-width: 100%;
+      margin-left: 0;
+    }
+  }
+  .shopify-inv-sub-title {
+    font-size: 14px !important;
+    font-weight: 600 !important;
+    color: #111111 !important;
+    margin: 0 0 6px 0 !important;
+    line-height: 1.3 !important;
+  }
+  .shopify-inv-note-text {
+    margin: 0 0 14px 0;
+    font-size: 13.5px;
+    color: #333333;
+    line-height: 1.5;
+  }
+  table.shopify-inv-totals-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0;
+  }
+  table.shopify-inv-totals-table td {
+    padding: 4px 0;
+    font-size: 13.5px;
+    color: #222222;
+    vertical-align: top;
+    border: none;
+  }
+  table.shopify-inv-totals-table td:first-child {
+    text-align: left;
+    padding-right: 16px;
+    color: #444444;
+  }
+  table.shopify-inv-totals-table td:last-child {
+    text-align: right;
+    white-space: nowrap;
+    color: #111111;
+  }
+  table.shopify-inv-totals-table tr.shopify-inv-total-line td {
+    border-top: 1.5px solid #222222;
+    padding-top: 10px;
+    padding-bottom: 6px;
+    margin-top: 6px;
+    font-size: 15px;
+    font-weight: 700;
+    color: #111111;
+  }
+  table.shopify-inv-totals-table tr.shopify-inv-paid-line td {
+    padding-top: 4px;
+    font-size: 13.5px;
+    color: #444444;
+  }
+  .shopify-inv-footer {
+    border-top: 1px solid #E5E5E5;
+    margin-top: 32px;
+    padding-top: 16px;
+    text-align: center;
+    font-size: 13px;
+    color: #666666;
+    line-height: 1.5;
+  }
+  .shopify-inv-footer a,
+  .shopify-inv-footer u {
+    color: #222222;
+    text-decoration: underline;
   }
 
   /* In-App Shopify-Default Style Courier Tracking & Order Status Screen */
@@ -2815,64 +3044,44 @@ ${googleFontLink}
     }
     .portal-invoice-paper {
       box-shadow: none !important;
-      border: 1px solid #D1D5DB !important;
-      border-radius: 6px !important;
-      padding: 16px 18px !important;
+      border: none !important;
+      border-radius: 0 !important;
+      padding: 0 !important;
       margin: 0 !important;
       width: 100% !important;
       max-width: 100% !important;
+      background: #FFFFFF !important;
+      color: #000000 !important;
+    }
+    .shopify-inv-addresses {
+      grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+      gap: 16px !important;
+      margin-top: 18px !important;
+    }
+    .shopify-inv-hr {
+      margin: 16px 0 !important;
+      border-top-color: #CCCCCC !important;
+    }
+    table.shopify-inv-table.table-tabular th {
+      border-bottom: 1.5px solid #000000 !important;
+      padding: 6px 8px 8px 0 !important;
+      font-size: 12px !important;
+    }
+    table.shopify-inv-table.table-tabular td {
+      padding: 8px 8px 8px 0 !important;
+      font-size: 12.5px !important;
+      border-bottom: 1px solid #E5E5E5 !important;
+    }
+    .shopify-inv-summary-row {
+      flex-direction: row !important;
       page-break-inside: avoid;
+      break-inside: avoid;
     }
-    .portal-invoice-header {
-      padding-bottom: 10px !important;
-    }
-    .portal-invoice-brand {
-      font-size: 24px !important;
-    }
-    .portal-invoice-meta-grid {
-      margin: 10px 0 !important;
-      padding: 8px 12px !important;
-      gap: 10px !important;
-      background: #F9FAFB !important;
-      border: 1px solid #E5E7EB !important;
-    }
-    .portal-invoice-meta-title {
-      font-size: 9px !important;
-      margin-bottom: 2px !important;
-    }
-    .portal-invoice-meta-body {
-      font-size: 11px !important;
-      line-height: 1.35 !important;
-    }
-    .portal-invoice-table {
-      margin: 10px 0 !important;
-    }
-    .portal-invoice-table th {
-      padding: 6px 8px !important;
-      font-size: 10px !important;
-      background: #F3F4F6 !important;
-    }
-    .portal-invoice-table td {
-      padding: 6px 8px !important;
-      font-size: 11px !important;
-    }
-    .portal-invoice-calc-box {
-      padding: 8px 12px !important;
-      max-width: 290px !important;
-      background: #F9FAFB !important;
-      border: 1px solid #E5E7EB !important;
-    }
-    .portal-invoice-calc-row {
-      margin-bottom: 3px !important;
-      font-size: 11px !important;
-    }
-    .portal-invoice-calc-total {
-      padding-top: 4px !important;
-      margin-top: 3px !important;
-    }
-    .portal-invoice-footer-strip {
-      margin-top: 10px !important;
-      padding-top: 8px !important;
+    .shopify-inv-footer {
+      margin-top: 20px !important;
+      padding-top: 12px !important;
+      page-break-inside: avoid;
+      break-inside: avoid;
     }
   }
 
@@ -3152,7 +3361,10 @@ ${googleFontLink}
 <div class="portal-page-outer">
 <section class="portal-dashboard">
   <!-- Customer Portal Hero Banner -->
-  <div class="portal-hero-banner">
+  <div class="portal-hero-banner" id="portal-hero-banner">
+    <div class="portal-hero-watermark" aria-hidden="true">
+      <span class="portal-hero-watermark-text" id="portal-hero-watermark-text">{{ shop.name | escape }}</span>
+    </div>
     <div>
       {% if customer %}
         <h1 class="portal-hero-title">${welcome}, {{ customer.first_name | default: customer.email | escape }}</h1>
@@ -3170,8 +3382,8 @@ ${googleFontLink}
     {% endif %}
   </div>
 
-  ${successMessage ? `<div class="portal-alert portal-alert-success" role="status"><span>✓</span> <span>${escapeHtml(successMessage)}</span></div>` : ""}
-  ${errorMessage ? `<div class="portal-alert portal-alert-error" role="alert"><span>⚠</span> <span>${escapeHtml(errorMessage)}</span></div>` : ""}
+  ${successMessage ? `<div class="portal-alert portal-alert-success" role="status"><i class="fi fi-rr-check" aria-hidden="true"></i> <span>${escapeHtml(successMessage)}</span></div>` : ""}
+  ${errorMessage ? `<div class="portal-alert portal-alert-error" role="alert"><i class="fi fi-rr-exclamation" aria-hidden="true"></i> <span>${escapeHtml(errorMessage)}</span></div>` : ""}
   ${successMessage || errorMessage ? `<script>
     (function() {
       try {
@@ -3199,7 +3411,7 @@ ${googleFontLink}
           <span id="portal-mobile-toggle-icon">${activeMenuIcon}</span>
           <span id="portal-mobile-toggle-label">${activeMenuLabel}</span>
         </span>
-        <span class="portal-mobile-toggle-chevron">▾</span>
+        <span class="portal-mobile-toggle-chevron"><i class="fi fi-rr-angle-small-down" aria-hidden="true"></i></span>
       </button>
       {% if customer %}
         <div class="portal-sidebar-profile">
@@ -3221,7 +3433,7 @@ ${googleFontLink}
 
       <div class="portal-sidebar-logout">
         <a href="{{ market_prefix }}/account/logout" class="portal-logout-link">
-          <span>🚪</span> <span>Sign out of account</span>
+          <i class="fi fi-rr-sign-out-alt" aria-hidden="true"></i> <span>Sign out of account</span>
         </a>
       </div>
     </aside>
@@ -3230,7 +3442,7 @@ ${googleFontLink}
     <main class="portal-main-pane">
       {% unless customer %}
         <div class="portal-panel" style="text-align:center; padding:56px 24px;">
-          <div style="font-size:48px; margin-bottom:16px;">✦</div>
+          <div style="font-size:44px; margin-bottom:16px; color:var(--portal-primary);"><i class="fi fi-rr-sparkles" aria-hidden="true"></i></div>
           <h2 class="portal-pane-title">Sign in Required</h2>
           <p class="portal-pane-subtitle" style="max-width:440px; margin:8px auto 24px;">
             Please sign in to view your orders, saved shipping addresses, and account details.
@@ -3270,7 +3482,7 @@ ${googleFontLink}
         <div class="portal-mobile-footer-strip">
           <div style="text-align:center; padding:8px 0 16px;">
             <a href="{{ market_prefix }}/account/logout" class="portal-logout-link" style="justify-content:center;">
-              <span>🚪</span> <span>Sign out of account</span>
+              <i class="fi fi-rr-sign-out-alt" aria-hidden="true"></i> <span>Sign out of account</span>
             </a>
           </div>
         </div>
@@ -3403,12 +3615,34 @@ ${scopedCustomCss}
       var addrDialSelect = document.getElementById("address_phone_country_new");
       var addrPhoneInput = document.getElementById("address_phone_new");
       if (addrCountrySelect && addrDialSelect) {
-        addrCountrySelect.addEventListener("change", function() {
+        var syncNewAddrDial = function() {
           if (addrPhoneInput && addrPhoneInput.value.trim()) return;
+          if (!addrCountrySelect.value) return;
           var dial = getDefaultDialCode(addrCountrySelect.value, "");
           if (dial) addrDialSelect.value = dial;
-        });
+        };
+        if (!addrCountrySelect.getAttribute("data-dial-init")) {
+          addrCountrySelect.setAttribute("data-dial-init", "1");
+          addrCountrySelect.addEventListener("change", syncNewAddrDial);
+        }
+        syncNewAddrDial();
       }
+
+      // 4. Pre-select current country in Edit Address country dropdowns
+      document.querySelectorAll("select.portal-edit-country-select").forEach(function(sel) {
+        if (sel.getAttribute("data-country-init") === "1") return;
+        sel.setAttribute("data-country-init", "1");
+        var current = (sel.getAttribute("data-current-country") || "").trim().toLowerCase().replace(/\s*&\s*/g, " and ").replace(/\s+/g, " ");
+        if (!current) return;
+        for (var i = 0; i < sel.options.length; i++) {
+          var optVal = (sel.options[i].value || "").trim().toLowerCase().replace(/\s*&\s*/g, " and ").replace(/\s+/g, " ");
+          var optText = (sel.options[i].text || "").trim().toLowerCase().replace(/\s*&\s*/g, " and ").replace(/\s+/g, " ");
+          if (optVal === current || optText === current) {
+            sel.selectedIndex = i;
+            break;
+          }
+        }
+      });
     }
 
     initPortalPhoneFields();
@@ -3471,13 +3705,17 @@ ${scopedCustomCss}
             var tIcon = document.getElementById("portal-mobile-toggle-icon");
             var tLabel = document.getElementById("portal-mobile-toggle-label");
             var iconSpan = link.querySelector(".portal-icon");
-            if (tIcon && iconSpan) tIcon.textContent = iconSpan.textContent;
+            if (tIcon && iconSpan) tIcon.innerHTML = iconSpan.innerHTML;
             if (tLabel) {
-              var lblClone = link.querySelector(".portal-menu-label");
-              if (lblClone) {
-                var cleanTxt = (lblClone.textContent || "").replace(iconSpan ? iconSpan.textContent : "", "").trim();
-                if (cleanTxt) tLabel.textContent = cleanTxt;
+              var textSpan = link.querySelector(".portal-menu-text");
+              var cleanTxt = textSpan ? (textSpan.textContent || "").trim() : "";
+              if (!cleanTxt) {
+                var lblClone = link.querySelector(".portal-menu-label");
+                if (lblClone) {
+                  cleanTxt = (lblClone.textContent || "").trim();
+                }
               }
+              if (cleanTxt) tLabel.textContent = cleanTxt;
             }
             var sbNav = document.getElementById("portal-sidebar-nav");
             if (sbNav && sbNav.classList.contains("is-mobile-open")) {
@@ -3589,6 +3827,31 @@ ${scopedCustomCss}
         switchPortalTab(initTab, false);
       }
     } catch(e) {}
+    // Auto-fit store name watermark inside hero banner width
+    (function() {
+      function fitHeroWatermark() {
+        var hero = document.getElementById("portal-hero-banner");
+        var wm = document.getElementById("portal-hero-watermark-text");
+        if (!hero || !wm) return;
+        var txtLen = (wm.textContent || "").trim().length;
+        var isMob = window.innerWidth <= 768;
+        var maxSize = isMob ? 36 : 72;
+        var minSize = 14;
+        var ls = txtLen > 18 ? "0.06em" : (txtLen > 12 ? "0.12em" : "0.18em");
+        var avail = Math.max(120, hero.clientWidth - 40);
+        wm.style.letterSpacing = ls;
+        wm.style.fontSize = maxSize + "px";
+        var measured = wm.scrollWidth;
+        if (measured > avail && measured > 0) {
+          wm.style.fontSize = Math.max(minSize, Math.floor((maxSize * avail) / measured)) + "px";
+        }
+      }
+      fitHeroWatermark();
+      window.addEventListener("resize", fitHeroWatermark);
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(fitHeroWatermark).catch(function() {});
+      }
+    })();
     // 0. Live Storefront Theme Palette Detection & Inheritance Sync
     try {
       sessionStorage.removeItem("portal_theme_tokens");
@@ -3626,11 +3889,27 @@ ${scopedCustomCss}
         return ("#" + h(a[0]*(1-w)+b[0]*w) + h(a[1]*(1-w)+b[1]*w) + h(a[2]*(1-w)+b[2]*w)).toUpperCase();
       }
 
+      function getLum(hex) {
+        var rgb = hexToRgbArr(hex);
+        if (!rgb) return 1;
+        var lin = function(c) { var s = c / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+        return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+      }
+
+      function getRatio(hexA, hexB) {
+        var l1 = getLum(hexA);
+        var l2 = getLum(hexB);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      }
+
       function contrastText(bgHex) {
-        var rgb = hexToRgbArr(bgHex);
-        if (!rgb) return "#FFFFFF";
-        var lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
-        return lum > 0.62 ? "#121212" : "#FFFFFF";
+        return getLum(bgHex) > 0.34 ? "#111827" : "#FFFFFF";
+      }
+
+      function ensureContrast(pref, bgHex, minRatio) {
+        var c = toHexColor(pref);
+        if (c && getRatio(c, bgHex) >= (minRatio || 4.5)) return c;
+        return getRatio("#111827", bgHex) >= getRatio("#FFFFFF", bgHex) ? "#111827" : "#FFFFFF";
       }
 
       var csRoot = window.getComputedStyle(document.documentElement);
@@ -3644,10 +3923,10 @@ ${scopedCustomCss}
         return "";
       };
 
-      var tBg = readThemeVar(["--color-background", "--color-base-background-1", "--color-bg"]) || toHexColor(csBody.backgroundColor) || "#FFFFFF";
+      var tBg = readThemeVar(["--color-background", "--color-base-background-1", "--color-bg"]) || toHexColor(csBody.backgroundColor) || "#F4F5F7";
       var tSurface = readThemeVar(["--color-base-background-2", "--color-background-secondary"]);
       var tText = readThemeVar(["--color-foreground", "--color-base-text", "--color-text"]) || toHexColor(csBody.color) || contrastText(tBg);
-      var tPrimary = readThemeVar(["--color-button", "--color-base-accent-1", "--color-primary", "--color-accent"]) || tText;
+      var tPrimary = readThemeVar(["--color-button", "--color-base-accent-1", "--color-primary", "--color-accent"]) || "#1E4D4B";
       var tPrimaryText = readThemeVar(["--color-button-text", "--color-base-solid-button-labels", "--color-primary-text"]) || contrastText(tPrimary);
       var tSecondary = readThemeVar(["--color-secondary-button", "--color-base-accent-2"]);
       var tSecondaryText = readThemeVar(["--color-secondary-button-text", "--color-base-outline-button-labels"]);
@@ -3658,15 +3937,29 @@ ${scopedCustomCss}
         // If tenant is inheriting store theme colors, apply live computed theme colors via a <style>
         // inserted BEFORE #portal-custom-css (never inline styles) so merchant Custom CSS always wins.
         if (isInheritingTheme) {
-          var bgRgb = hexToRgbArr(tBg) || [255, 255, 255];
-          var isDark = (0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2]) / 255 < 0.45;
-          var surf = tSurface || (isDark ? blendColors(tBg, "#FFFFFF", 0.06) : blendColors(tBg, tText, 0.03));
-          var card = isDark ? blendColors(tBg, "#FFFFFF", 0.04) : "#FFFFFF";
-          var bord = blendColors(tBg, tText, isDark ? 0.18 : 0.12);
-          var lbl = blendColors(tText, tBg, 0.32);
-          var pHov = blendColors(tPrimary, isDark ? "#FFFFFF" : "#000000", 0.14);
-          var secBg = tSecondary || card;
-          var secTxt = tSecondaryText || contrastText(secBg);
+          var isDark = getLum(tBg) < 0.25;
+          var safeText = ensureContrast(tText, tBg, 7.0);
+          var card = isDark ? blendColors(tBg, "#FFFFFF", 0.05) : "#FFFFFF";
+          var surfOk = tSurface && (isDark ? getLum(tSurface) <= 0.25 : getLum(tSurface) >= 0.78) && getRatio(safeText, tSurface) >= 6.0;
+          var surf = surfOk ? tSurface : (isDark ? blendColors(tBg, "#FFFFFF", 0.08) : blendColors(tBg, safeText, 0.03));
+          var safePrimary = tPrimary;
+          if (getRatio(safePrimary, card) < 3.0 && getRatio(safePrimary, surf) < 3.0) {
+            safePrimary = isDark ? "#38BDF8" : "#1E4D4B";
+          }
+          var safePrimaryText = ensureContrast(tPrimaryText, safePrimary, 4.5);
+          var bord = blendColors(tBg, safeText, isDark ? 0.18 : 0.12);
+          var lbl = blendColors(safeText, surf, 0.42);
+          if (getRatio(lbl, surf) < 4.5 || getRatio(lbl, card) < 4.5) {
+            lbl = blendColors(safeText, surf, 0.25);
+          }
+          var safeMuted = ensureContrast(lbl, surf, 4.5);
+          var pHov = blendColors(safePrimary, isDark ? "#FFFFFF" : "#000000", 0.14);
+          var secOk = tSecondary && (isDark ? getLum(tSecondary) <= 0.3 : getLum(tSecondary) >= 0.7);
+          var secBg = secOk ? tSecondary : card;
+          var secTxt = ensureContrast(tSecondaryText || safePrimary, secBg, 4.5);
+          var navItemTxt = ensureContrast(safeText, card, 6.0);
+          var navHovBg = blendColors(card, safePrimary, isDark ? 0.16 : 0.08);
+          var navHovTxt = ensureContrast(safePrimary, navHovBg, 4.5);
           var liveThemeStyle = document.getElementById("portal-live-theme-vars");
           if (!liveThemeStyle) {
             liveThemeStyle = document.createElement("style");
@@ -3679,32 +3972,33 @@ ${scopedCustomCss}
             "--portal-bg:" + card + ";" +
             "--portal-half-container-bg:" + card + ";" +
             "--portal-foreground:" + surf + ";" +
-            "--portal-foreground-text:" + tText + ";" +
-            "--portal-primary:" + tPrimary + ";" +
+            "--portal-foreground-text:" + ensureContrast(safeText, surf, 7.0) + ";" +
+            "--portal-primary:" + safePrimary + ";" +
             "--portal-primary-dark:" + pHov + ";" +
-            "--portal-btn-bg:" + tPrimary + ";" +
-            "--portal-btn-text:" + tPrimaryText + ";" +
+            "--portal-btn-bg:" + safePrimary + ";" +
+            "--portal-btn-text:" + safePrimaryText + ";" +
             "--portal-btn-hover:" + pHov + ";" +
             "--portal-secondary:" + secBg + ";" +
             "--portal-secondary-bg:" + secBg + ";" +
             "--portal-secondary-text:" + secTxt + ";" +
-            "--portal-text:" + blendColors(tText, tBg, 0.18) + ";" +
-            "--portal-heading:" + tText + ";" +
-            "--portal-label:" + lbl + ";" +
+            "--portal-text:" + ensureContrast(blendColors(safeText, card, 0.16), card, 6.0) + ";" +
+            "--portal-heading:" + ensureContrast(safeText, card, 7.0) + ";" +
+            "--portal-label:" + safeMuted + ";" +
+            "--portal-text-muted:" + safeMuted + ";" +
             "--portal-input-bg:" + card + ";" +
             "--portal-border:" + bord + ";" +
             "--portal-border-light:" + bord + ";" +
             "--portal-gold-border:" + bord + ";" +
-            "--portal-gold-dark:" + lbl + ";" +
+            "--portal-gold-dark:" + safeMuted + ";" +
             "--portal-nav-border:" + bord + ";" +
-            "--portal-nav-customer-name:" + tText + ";" +
+            "--portal-nav-customer-name:" + ensureContrast(safeText, surf, 7.0) + ";" +
             "--portal-nav-header-bg:" + surf + ";" +
-            "--portal-sidebar:" + surf + ";" +
-            "--portal-nav-item-text:" + tText + ";" +
-            "--portal-nav-active-bg:" + tPrimary + ";" +
-            "--portal-nav-active-text:" + tPrimaryText + ";" +
-            "--portal-nav-hover-bg:" + blendColors(surf, tPrimary, 0.1) + ";" +
-            "--portal-nav-hover-text:" + tPrimary + ";" +
+            "--portal-sidebar:" + card + ";" +
+            "--portal-nav-item-text:" + navItemTxt + ";" +
+            "--portal-nav-active-bg:" + safePrimary + ";" +
+            "--portal-nav-active-text:" + safePrimaryText + ";" +
+            "--portal-nav-hover-bg:" + navHovBg + ";" +
+            "--portal-nav-hover-text:" + navHovTxt + ";" +
             "}";
           var customCssNode = document.getElementById("portal-custom-css");
           if (customCssNode && customCssNode.parentNode) {
@@ -4268,7 +4562,7 @@ ${scopedCustomCss}
         if (!btn) return;
         var orig = btn.getAttribute("data-orig-label") || btn.textContent;
         btn.setAttribute("data-orig-label", orig);
-        btn.textContent = "✓ Copied";
+        btn.innerHTML = '<i class="fi fi-rr-check" aria-hidden="true"></i> Copied';
         setTimeout(function() {
           btn.textContent = orig;
         }, 1800);
@@ -4319,12 +4613,12 @@ ${scopedCustomCss}
         checkBadgeEl.classList.remove("is-delivered", "is-cancelled");
         if (statusInfo.isDelivered) {
           checkBadgeEl.classList.add("is-delivered");
-          checkBadgeEl.textContent = "✓";
+          checkBadgeEl.innerHTML = '<i class="fi fi-rr-check" aria-hidden="true"></i>';
         } else if (statusInfo.isCancelled) {
           checkBadgeEl.classList.add("is-cancelled");
-          checkBadgeEl.textContent = "✕";
+          checkBadgeEl.innerHTML = '<i class="fi fi-rr-cross-small" aria-hidden="true"></i>';
         } else {
-          checkBadgeEl.textContent = statusInfo.step >= 2 ? "🚚" : "✓";
+          checkBadgeEl.innerHTML = statusInfo.step >= 2 ? '<i class="fi fi-rr-truck-side" aria-hidden="true"></i>' : '<i class="fi fi-rr-check" aria-hidden="true"></i>';
         }
       }
       var headlineEl = trackEl.querySelector("[data-track-headline]");
@@ -4366,7 +4660,7 @@ ${scopedCustomCss}
         }
 
         if (statusInfo.isCancelled) {
-          stepperEl.innerHTML = '<div style="grid-column:1/-1;padding:12px 16px;background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;color:#991B1B;font-size:13.5px;font-weight:500;">✕ This order was cancelled' + (tracking.cancelledAt ? ' on ' + escTrackHtml(formatTrackDateTime(tracking.cancelledAt, false)) : '') + (tracking.cancelReason ? ' (' + escTrackHtml(String(tracking.cancelReason).replace(/_/g, ' ').toLowerCase()) + ')' : '') + '.</div>';
+          stepperEl.innerHTML = '<div style="grid-column:1/-1;padding:12px 16px;background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;color:#991B1B;font-size:13.5px;font-weight:500;display:flex;align-items:center;gap:6px;"><i class="fi fi-rr-cross-small" aria-hidden="true"></i><span>This order was cancelled' + (tracking.cancelledAt ? ' on ' + escTrackHtml(formatTrackDateTime(tracking.cancelledAt, false)) : '') + (tracking.cancelReason ? ' (' + escTrackHtml(String(tracking.cancelReason).replace(/_/g, ' ').toLowerCase()) + ')' : '') + '.</span></div>';
         } else {
           var stepsHtml = "";
           for (var s = 1; s <= 4; s++) {
@@ -4374,10 +4668,10 @@ ${scopedCustomCss}
             var dotContent = String(s);
             if (s < statusInfo.step || (s === 4 && statusInfo.step === 4)) {
               cls += " is-done";
-              dotContent = "✓";
+              dotContent = '<i class="fi fi-rr-check" aria-hidden="true"></i>';
             } else if (s === statusInfo.step) {
               cls += " is-current";
-              dotContent = s === 1 ? "✓" : String(s);
+              dotContent = s === 1 ? '<i class="fi fi-rr-check" aria-hidden="true"></i>' : String(s);
             }
             stepsHtml += '<div class="' + cls + '">' +
               '<div class="portal-track-step-dot">' + dotContent + '</div>' +
@@ -4417,7 +4711,7 @@ ${scopedCustomCss}
             '<div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--portal-gold-dark);">' +
               (fulfillments.length > 1 ? 'Shipment ' + (idx + 1) + ' of ' + fulfillments.length : 'Courier Shipment') +
             '</div>' +
-            '<div style="font-size:15px;font-weight:600;color:var(--portal-text);margin-top:2px;">🚚 ' + escTrackHtml(carrierName) + '</div>' +
+            '<div style="font-size:15px;font-weight:600;color:var(--portal-text);margin-top:2px;display:inline-flex;align-items:center;gap:6px;"><i class="fi fi-rr-truck-side" aria-hidden="true"></i> ' + escTrackHtml(carrierName) + '</div>' +
           '</div>';
           shipmentsHtml += '<span class="portal-status-pill ' + fInfo.pillClass + '">● ' + escTrackHtml(fInfo.badge) + '</span>';
           shipmentsHtml += '</div>';
@@ -4435,7 +4729,7 @@ ${scopedCustomCss}
                 '</div>';
               }
               if (extUrl) {
-                shipmentsHtml += '<a href="' + escTrackHtml(extUrl) + '" target="_blank" rel="noopener noreferrer" class="portal-btn-sm" style="color:var(--portal-primary);font-weight:600;">Track on ' + escTrackHtml(ti.company || carrierName) + ' ↗</a>';
+                shipmentsHtml += '<a href="' + escTrackHtml(extUrl) + '" target="_blank" rel="noopener noreferrer" class="portal-btn-sm" style="color:var(--portal-primary);font-weight:600;">Track on ' + escTrackHtml(ti.company || carrierName) + ' <i class="fi fi-rr-arrow-up-right-from-square" aria-hidden="true"></i></a>';
               }
               shipmentsHtml += '</div>';
             });
@@ -4445,13 +4739,13 @@ ${scopedCustomCss}
               shipmentsHtml += '<div class="portal-track-number-pill"><span>' + escTrackHtml(trackingNum) + '</span><button type="button" class="portal-track-copy-btn portal-btn-copy-tracking" data-tracking-number="' + escTrackHtml(trackingNum) + '">Copy</button></div>';
             }
             if (carrierUrl) {
-              shipmentsHtml += '<a href="' + escTrackHtml(carrierUrl) + '" target="_blank" rel="noopener noreferrer" class="portal-btn-sm" style="color:var(--portal-primary);font-weight:600;">Track on Carrier Site ↗</a>';
+              shipmentsHtml += '<a href="' + escTrackHtml(carrierUrl) + '" target="_blank" rel="noopener noreferrer" class="portal-btn-sm" style="color:var(--portal-primary);font-weight:600;">Track on Carrier Site <i class="fi fi-rr-arrow-up-right-from-square" aria-hidden="true"></i></a>';
             }
             shipmentsHtml += '</div>';
           }
 
           if (f.estimatedDeliveryAt && !f.deliveredAt) {
-            shipmentsHtml += '<div style="font-size:13px;color:#065F46;background:#ECFDF5;border:1px solid #A7F3D0;border-radius:6px;padding:7px 11px;margin-bottom:10px;font-weight:500;">📅 Estimated Delivery: <strong>' + escTrackHtml(formatTrackDateTime(f.estimatedDeliveryAt, false)) + '</strong></div>';
+            shipmentsHtml += '<div style="font-size:13px;color:#065F46;background:#ECFDF5;border:1px solid #A7F3D0;border-radius:6px;padding:7px 11px;margin-bottom:10px;font-weight:500;display:inline-flex;align-items:center;gap:6px;"><i class="fi fi-rr-calendar" aria-hidden="true"></i> Estimated Delivery: <strong>' + escTrackHtml(formatTrackDateTime(f.estimatedDeliveryAt, false)) + '</strong></div>';
           }
 
           if (f.items && f.items.length > 0 && fulfillments.length > 1) {
@@ -4474,24 +4768,24 @@ ${scopedCustomCss}
                 '<div class="portal-track-event-title">' + escTrackHtml(formatEventStatusLabel(ev.status)) + '</div>' +
                 (ev.message ? '<div class="portal-track-event-msg">' + escTrackHtml(ev.message) + '</div>' : '') +
                 '<div class="portal-track-event-meta">' +
-                  (ev.happenedAt ? '<span>🕒 ' + escTrackHtml(formatTrackDateTime(ev.happenedAt, true)) + '</span>' : '') +
-                  (locStr ? '<span>📍 ' + escTrackHtml(locStr) + '</span>' : '') +
+                  (ev.happenedAt ? '<span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-clock" aria-hidden="true"></i> ' + escTrackHtml(formatTrackDateTime(ev.happenedAt, true)) + '</span>' : '') +
+                  (locStr ? '<span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-marker" aria-hidden="true"></i> ' + escTrackHtml(locStr) + '</span>' : '') +
                 '</div>' +
               '</li>';
             });
           } else {
             if (f.deliveredAt) {
-              shipmentsHtml += '<li class="portal-track-event is-latest"><div class="portal-track-event-title">Delivered</div><div class="portal-track-event-msg">Shipment delivered to recipient address.</div><div class="portal-track-event-meta"><span>🕒 ' + escTrackHtml(formatTrackDateTime(f.deliveredAt, true)) + '</span></div></li>';
+              shipmentsHtml += '<li class="portal-track-event is-latest"><div class="portal-track-event-title">Delivered</div><div class="portal-track-event-msg">Shipment delivered to recipient address.</div><div class="portal-track-event-meta"><span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-clock" aria-hidden="true"></i> ' + escTrackHtml(formatTrackDateTime(f.deliveredAt, true)) + '</span></div></li>';
             }
             if (f.inTransitAt) {
-              shipmentsHtml += '<li class="portal-track-event' + (!f.deliveredAt ? ' is-latest' : '') + '"><div class="portal-track-event-title">In Transit</div><div class="portal-track-event-msg">Package is in transit with ' + escTrackHtml(carrierName) + '.</div><div class="portal-track-event-meta"><span>🕒 ' + escTrackHtml(formatTrackDateTime(f.inTransitAt, true)) + '</span></div></li>';
+              shipmentsHtml += '<li class="portal-track-event' + (!f.deliveredAt ? ' is-latest' : '') + '"><div class="portal-track-event-title">In Transit</div><div class="portal-track-event-msg">Package is in transit with ' + escTrackHtml(carrierName) + '.</div><div class="portal-track-event-meta"><span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-clock" aria-hidden="true"></i> ' + escTrackHtml(formatTrackDateTime(f.inTransitAt, true)) + '</span></div></li>';
             }
-            shipmentsHtml += '<li class="portal-track-event' + (!f.deliveredAt && !f.inTransitAt ? ' is-latest' : '') + '"><div class="portal-track-event-title">Dispatched via ' + escTrackHtml(carrierName) + '</div><div class="portal-track-event-msg">' + (trackingNum ? 'Tracking reference ' + escTrackHtml(trackingNum) + ' assigned.' : 'Your shipment has been fulfilled and dispatched.') + '</div>' + (f.createdAt ? '<div class="portal-track-event-meta"><span>🕒 ' + escTrackHtml(formatTrackDateTime(f.createdAt, true)) + '</span></div>' : '') + '</li>';
+            shipmentsHtml += '<li class="portal-track-event' + (!f.deliveredAt && !f.inTransitAt ? ' is-latest' : '') + '"><div class="portal-track-event-title">Dispatched via ' + escTrackHtml(carrierName) + '</div><div class="portal-track-event-msg">' + (trackingNum ? 'Tracking reference ' + escTrackHtml(trackingNum) + ' assigned.' : 'Your shipment has been fulfilled and dispatched.') + '</div>' + (f.createdAt ? '<div class="portal-track-event-meta"><span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-clock" aria-hidden="true"></i> ' + escTrackHtml(formatTrackDateTime(f.createdAt, true)) + '</span></div>' : '') + '</li>';
           }
 
           // Always append initial Order Confirmed milestone at bottom
           if (tracking.createdAt) {
-            shipmentsHtml += '<li class="portal-track-event"><div class="portal-track-event-title">Order Confirmed</div><div class="portal-track-event-msg">Order ' + escTrackHtml(tracking.name || "") + ' was confirmed and queued for fulfillment.</div><div class="portal-track-event-meta"><span>🕒 ' + escTrackHtml(formatTrackDateTime(tracking.createdAt, true)) + '</span></div></li>';
+            shipmentsHtml += '<li class="portal-track-event"><div class="portal-track-event-title">Order Confirmed</div><div class="portal-track-event-msg">Order ' + escTrackHtml(tracking.name || "") + ' was confirmed and queued for fulfillment.</div><div class="portal-track-event-meta"><span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-clock" aria-hidden="true"></i> ' + escTrackHtml(formatTrackDateTime(tracking.createdAt, true)) + '</span></div></li>';
           }
 
           shipmentsHtml += '</ul></div></div>';
@@ -4513,7 +4807,7 @@ ${scopedCustomCss}
         return;
       }
       if (syncBadge) {
-        syncBadge.innerHTML = '<span>⏳</span> Syncing live scans...';
+        syncBadge.innerHTML = '<i class="fi fi-rr-hourglass-end" aria-hidden="true"></i> Syncing live scans...';
       }
       try {
         var fetchUrl = window.location.pathname + "?portal_action=order_tracking&order_id=" + encodeURIComponent(orderId) + (forceRefresh ? "&refresh=1" : "");
@@ -4891,7 +5185,7 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
     </div>
     {% if customer.orders.size > 0 %}
       <a href="{{ market_prefix }}/collections/all" class="portal-button-secondary" style="font-size:13px; padding:8px 16px;">
-        Explore New Arrivals ↗
+        Explore New Arrivals <i class="fi fi-rr-arrow-up-right-from-square" aria-hidden="true"></i>
       </a>
     {% endif %}
   </div>
@@ -4899,7 +5193,7 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
 
   {% if customer.orders.size == 0 %}
     <div style="text-align:center; padding:56px 24px; background:var(--portal-foreground); border:1px dashed var(--portal-border); border-radius:var(--portal-radius);">
-      <div style="font-size:48px; margin-bottom:12px;">📦</div>
+      <div style="font-size:44px; margin-bottom:12px; color:var(--portal-primary);"><i class="fi fi-rr-box-open" aria-hidden="true"></i></div>
       <h3 style="font-family:var(--portal-heading-font); font-size:26px; margin:0 0 8px; font-weight:400;">No Orders Placed Yet</h3>
       <p class="portal-pane-subtitle" style="max-width:420px; margin:0 auto 24px;">
         When you make purchases, your order tracking, details, and invoice receipts will be displayed here.
@@ -4907,7 +5201,7 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
       <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
         <a href="{{ routes.all_products_collection_url | default: '/collections/all' }}" class="portal-button">Start Shopping</a>
         <button type="button" class="portal-button-secondary" id="portal-toggle-sample-invoice-btn" onclick="var box=document.getElementById('portal-sample-invoice-wrapper'); if(box){ var isH=box.style.display==='none'||!box.style.display; box.style.setProperty('display',isH?'block':'none','important'); } if(window.toggleSampleInvoice){ window.toggleSampleInvoice(event); }" style="cursor:pointer; font-size:14px; padding:8px 16px;">
-          📄 Preview Sample Tax Invoice
+          <i class="fi fi-rr-document" aria-hidden="true"></i> Preview Sample Tax Invoice
         </button>
       </div>
     </div>
@@ -4916,144 +5210,140 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
     <div id="portal-sample-invoice-wrapper" style="display:block; margin-top:24px;">
       <div class="portal-invoice-nav-bar" style="margin-bottom:16px;">
         <button type="button" class="portal-button-secondary" onclick="var box=document.getElementById('portal-sample-invoice-wrapper'); if(box){ var isH=box.style.display==='none'||!box.style.display; box.style.setProperty('display',isH?'none':'none','important'); } if(window.toggleSampleInvoice){ window.toggleSampleInvoice(event); }" style="font-weight:600; font-size:14px; padding:9px 18px; cursor:pointer;">
-          ← Hide Sample Preview
+          <i class="fi fi-rr-arrow-small-left" aria-hidden="true"></i> Hide Sample Preview
         </button>
         <button type="button" class="portal-button portal-btn-print-invoice" style="font-size:14px; padding:9px 18px; gap:6px; cursor:pointer;">
-          🖨️ Download / Print Invoice
+          <i class="fi fi-rr-print" aria-hidden="true"></i> Download / Print Invoice
         </button>
       </div>
 
       <div class="portal-order-invoice-detail" id="portal-invoice-view-sample" data-order-id="sample" style="display:block;">
         <div class="portal-invoice-paper" id="portal-invoice-doc-sample" data-order-id="sample" data-order-name="#SAMPLE-1001" data-order-index="1">
-          <div class="portal-invoice-header">
+          <!-- Shopify Default Invoice Header -->
+          <div class="shopify-inv-columns">
+            <h1 class="shopify-inv-title">Invoice</h1>
             <div>
-              <div class="portal-invoice-brand">{{ shop.name | default: "Store Account Portal" | escape }}</div>
-              <div style="font-size:13px; color:var(--portal-text-muted); margin-top:4px; font-weight:500;">
-                Official Tax Invoice & Order Receipt (Sample Preview)
-              </div>
-            </div>
-            <div style="text-align:right;">
-              <div style="display:inline-block; background:#FAF7F2; border:1px solid var(--portal-gold-border); padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; color:var(--portal-gold-dark); text-transform:uppercase; letter-spacing:0.08em; margin-bottom:6px;">
-                Tax Invoice
-              </div>
-              <div style="font-family:var(--portal-heading-font); font-size:28px; font-weight:400; color:var(--portal-text); line-height:1.15;">
-                #SAMPLE-1001
-              </div>
-              <div style="font-size:13px; color:var(--portal-text-muted); margin-top:4px;">
-                Placed on {{ 'now' | date: "%B %d, %Y" }}
-              </div>
-              <div style="display:flex; gap:6px; justify-content:flex-end; margin-top:8px;">
-                <span class="portal-status-pill paid">● Paid</span>
-                <span class="portal-status-pill fulfilled">● Fulfilled</span>
-              </div>
+              <p class="shopify-inv-order-meta">
+                <strong>Order #SAMPLE-1001</strong><br />
+                {{ 'now' | date: "%B %e, %Y" }}
+              </p>
             </div>
           </div>
 
-          <div class="portal-invoice-meta-grid">
-            <div>
-              <div class="portal-invoice-meta-title">Billed To</div>
-              <div style="font-size:15px; font-weight:600; color:var(--portal-text);">
-                {{ customer.name | default: "Valued Customer" | escape }}
-              </div>
-              <div class="portal-invoice-meta-body" style="color:var(--portal-text-muted); margin-top:3px;">
+          <!-- From / Bill to / Ship to -->
+          <div class="shopify-inv-addresses">
+            <div class="shopify-inv-address">
+              <strong>From</strong>
+              {{ shop.name | escape }}<br />
+              {% if shop.address %}
+                {% if shop.address.address1 != blank %}{{ shop.address.address1 | escape }}<br />{% endif %}
+                {% if shop.address.address2 != blank %}{{ shop.address.address2 | escape }}<br />{% endif %}
+                {% if shop.address.city != blank %}{{ shop.address.city | escape }}{% if shop.address.province_code != blank %}, {{ shop.address.province_code | escape }}{% elsif shop.address.province != blank %}, {{ shop.address.province | escape }}{% endif %}{% if shop.address.zip != blank %} {{ shop.address.zip | upcase | escape }}{% endif %}<br />{% endif %}
+                {% if shop.address.country != blank %}{{ shop.address.country | escape }}<br />{% endif %}
+              {% endif %}
+              {% if shop.phone != blank %}{{ shop.phone | escape }}<br />{% endif %}
+              {% if shop.email != blank %}{{ shop.email | escape }}{% endif %}
+            </div>
+
+            <div class="shopify-inv-address">
+              <strong>Bill to</strong>
+              {{ customer.name | default: "Valued Customer" | escape }}<br />
+              {% if customer.default_address %}
+                {% if customer.default_address.company != blank %}{{ customer.default_address.company | escape }}<br />{% endif %}
+                {% if customer.default_address.address1 != blank %}{{ customer.default_address.address1 | escape }}<br />{% endif %}
+                {% if customer.default_address.address2 != blank %}{{ customer.default_address.address2 | escape }}<br />{% endif %}
+                {% if customer.default_address.city != blank %}{{ customer.default_address.city | escape }}{% if customer.default_address.province_code != blank %}, {{ customer.default_address.province_code | escape }}{% elsif customer.default_address.province != blank %}, {{ customer.default_address.province | escape }}{% endif %}{% if customer.default_address.zip != blank %} {{ customer.default_address.zip | upcase | escape }}{% endif %}<br />{% endif %}
+                {% if customer.default_address.country != blank %}{{ customer.default_address.country | escape }}{% endif %}
+              {% else %}
                 {{ customer.email | default: "customer@example.com" | escape }}
-              </div>
+              {% endif %}
             </div>
-            <div>
-              <div class="portal-invoice-meta-title">Shipped To</div>
-              <div style="font-size:15px; font-weight:600; color:var(--portal-text);">
-                {{ customer.name | default: "Valued Customer" | escape }}
-              </div>
-              <div class="portal-invoice-meta-body" style="color:var(--portal-text-muted); margin-top:3px;">
-                {% if customer.default_address %}
-                  {{ customer.default_address.address1 | escape }}<br/>
-                  {% if customer.default_address.address2 != blank %}{{ customer.default_address.address2 | escape }}<br/>{% endif %}
-                  {{ customer.default_address.city | escape }}, {{ customer.default_address.province | escape }} {{ customer.default_address.zip | escape }}<br/>
-                  {{ customer.default_address.country | escape }}
-                {% else %}
-                  {{ shop.name | escape }} Verified Destination<br/>
-                  {{ shop.address.city | default: shop.city | default: "Primary City" | escape }}, {{ shop.address.country | default: shop.country | default: "Store Region" | escape }}
-                {% endif %}
-              </div>
-            </div>
-            <div>
-              <div class="portal-invoice-meta-title">Dispatch & Payment Details</div>
-              <div class="portal-invoice-meta-body">
-                <div><strong>Payment Status:</strong> Paid Online</div>
-                <div style="margin-top:3px;"><strong>Delivery Method:</strong> Express Delivery</div>
-                <div style="margin-top:3px;"><strong>Courier Partner:</strong> Verified Carrier</div>
-              </div>
+
+            <div class="shopify-inv-address">
+              <strong>Ship to</strong>
+              {{ customer.name | default: "Valued Customer" | escape }}<br />
+              {% if customer.default_address %}
+                {% if customer.default_address.company != blank %}{{ customer.default_address.company | escape }}<br />{% endif %}
+                {% if customer.default_address.address1 != blank %}{{ customer.default_address.address1 | escape }}<br />{% endif %}
+                {% if customer.default_address.address2 != blank %}{{ customer.default_address.address2 | escape }}<br />{% endif %}
+                {% if customer.default_address.city != blank %}{{ customer.default_address.city | escape }}{% if customer.default_address.province_code != blank %}, {{ customer.default_address.province_code | escape }}{% elsif customer.default_address.province != blank %}, {{ customer.default_address.province | escape }}{% endif %}{% if customer.default_address.zip != blank %} {{ customer.default_address.zip | upcase | escape }}{% endif %}<br />{% endif %}
+                {% if customer.default_address.country != blank %}{{ customer.default_address.country | escape }}<br />{% endif %}
+                {% if customer.default_address.phone != blank %}{{ customer.default_address.phone | escape }}{% endif %}
+              {% else %}
+                {{ shop.address.city | default: "Primary City" | escape }}, {{ shop.address.country | default: "Store Region" | escape }}
+              {% endif %}
             </div>
           </div>
 
-          <div style="overflow-x:auto;">
-            <table class="portal-invoice-table">
+          <hr class="shopify-inv-hr" />
+
+          <h2 class="shopify-inv-section-title">Order Details</h2>
+
+          <div class="shopify-inv-table-wrap">
+            <table class="shopify-inv-table table-tabular">
               <thead>
                 <tr>
-                  <th>Item & Specification</th>
-                  <th style="text-align:center;">SKU</th>
-                  <th style="text-align:right;">Unit Price</th>
-                  <th style="text-align:center;">Qty</th>
-                  <th style="text-align:right;">Total</th>
+                  <th scope="col" style="width: 15%;">Quantity</th>
+                  <th scope="col" style="width: 55%;">Item</th>
+                  <th scope="col" style="width: 30%; text-align: right;">Price</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
+                  <td scope="row">1</td>
                   <td>
-                    <div style="font-family:var(--portal-font-editorial); font-size:16px; font-weight:500; color:var(--portal-text);">
-                      {{ shop.name | escape }} Signature Item (Sample)
-                    </div>
-                    <div style="font-size:12px; color:var(--portal-text-muted); margin-top:2px;">
-                      Variant: Default Title
-                    </div>
+                    <div class="shopify-inv-item-title">{{ shop.name | escape }} Signature Item (Sample)</div>
+                    <div class="shopify-inv-subdued">SKU: ITEM-01</div>
                   </td>
-                  <td style="text-align:center; font-size:13px; color:var(--portal-text-muted);">ITEM-01</td>
-                  <td style="text-align:right;">{{ 120000 | money }}</td>
-                  <td style="text-align:center; font-weight:600;">1</td>
-                  <td style="text-align:right; font-weight:600; color:var(--portal-primary);">{{ 120000 | money }}</td>
+                  <td style="text-align: right;">{{ 120000 | money }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
-          <div style="display:flex; justify-content:flex-end; margin:16px 0;">
-            <div class="portal-invoice-calc-box">
-              <div class="portal-invoice-calc-row">
-                <span>Subtotal</span>
-                <span>{{ 120000 | money }}</span>
-              </div>
-              <div class="portal-invoice-calc-row">
-                <span>Insured Shipping & Handling</span>
-                <span>Complimentary (Free)</span>
-              </div>
-              <div class="portal-invoice-calc-row" style="margin-bottom:12px;">
-                <span>Taxes (GST / VAT)</span>
-                <span>Included</span>
-              </div>
-              <div class="portal-invoice-calc-total">
-                <span style="font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--portal-gold-dark);">Invoice Grand Total</span>
-                <span style="font-family:var(--portal-heading-font); font-size:25px; color:var(--portal-primary);">
-                  {{ 120000 | money }}
-                </span>
-              </div>
-              <div class="portal-invoice-calc-row" style="margin-top:8px; padding-top:6px; border-top:1px dashed var(--portal-border-light);">
-                <span>Amount Paid</span>
-                <span style="font-weight:600; color:var(--portal-text);">{{ 120000 | money }}</span>
-              </div>
-              <div class="portal-invoice-calc-row" style="margin-top:4px; margin-bottom:0;">
-                <span>Balance Remaining</span>
-                <span style="font-weight:600; color:#166534;">{{ 0 | money }}</span>
-              </div>
+          <div class="shopify-inv-summary-row">
+            <div class="shopify-inv-notes-col">
+              <h3 class="shopify-inv-sub-title">Payment Details</h3>
+              <p class="shopify-inv-note-text" style="margin-bottom: 0;">
+                Payment status: Paid<br />
+                Shipping method: Standard Shipping
+              </p>
+            </div>
+
+            <div class="shopify-inv-totals-col">
+              <table class="shopify-inv-totals-table">
+                <tbody>
+                  <tr>
+                    <td>Subtotal:</td>
+                    <td>{{ 120000 | money }}</td>
+                  </tr>
+                  <tr>
+                    <td>Shipping (Standard Shipping):</td>
+                    <td>{{ 0 | money }}</td>
+                  </tr>
+                  <tr>
+                    <td>Total tax:</td>
+                    <td>{{ 0 | money }}</td>
+                  </tr>
+                  <tr class="shopify-inv-total-line">
+                    <td>Total:</td>
+                    <td>{{ 120000 | money }}</td>
+                  </tr>
+                  <tr class="shopify-inv-paid-line">
+                    <td>Total paid:</td>
+                    <td>{{ 120000 | money }}</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </div>
 
-          <div class="portal-invoice-footer-strip" style="border-top:1px dashed var(--portal-gold-border); padding-top:12px; margin-top:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-            <div style="font-size:12px; color:var(--portal-text-muted); line-height:1.45;">
-              Thank you for choosing {{ shop.name | escape }}.
-            </div>
-            <div style="font-size:12px; color:var(--portal-text-muted); text-align:right;">
-              Generated via Customer Account Portal &bull; {{ shop.name | escape }}
-            </div>
+          <div class="shopify-inv-footer portal-invoice-footer-strip">
+            {% if shop.email != blank %}
+              If you have any questions, please send an email to <u>{{ shop.email | escape }}</u>
+            {% else %}
+              Thank you for shopping with {{ shop.name | escape }}.
+            {% endif %}
           </div>
         </div>
       </div>
@@ -5151,12 +5441,12 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:20px; padding-top:14px; border-top:1px solid var(--portal-border-light); flex-wrap:wrap; gap:10px;">
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               ${showInvoice ? `<button type="button" class="portal-button portal-btn-view-invoice" onclick="(function(btn){ var card=btn.closest('.portal-order-card'); var inv=card?card.nextElementSibling:null; while(inv&&!inv.classList.contains('portal-order-invoice-detail')){inv=inv.nextElementSibling;} if(!inv){inv=document.getElementById('portal-invoice-view-{{ order.id }}');} if(inv){ document.querySelectorAll('.portal-order-card').forEach(function(c){c.style.setProperty('display','none','important');}); document.querySelectorAll('.portal-order-invoice-detail').forEach(function(el){el.style.setProperty('display','none','important');el.classList.remove('is-active');}); inv.style.setProperty('display','block','important'); inv.classList.add('is-active'); window.scrollTo({top:0,behavior:'smooth'}); } if(window.openOrderInvoice){try{window.openOrderInvoice(btn);}catch(e){}} })(this); return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="font-size:13px; padding:7px 15px; font-weight:600; cursor:pointer;">
-                📄 View Invoice & Details
+                <i class="fi fi-rr-document" aria-hidden="true"></i> View Invoice & Details
               </button>` : ""}
               <button type="button" class="portal-button-secondary portal-btn-track-order" onclick="(function(btn){ var t=document.getElementById('portal-track-view-{{ order.id }}'); if(t){ document.querySelectorAll('.portal-order-card').forEach(function(c){c.style.setProperty('display','none','important');}); document.querySelectorAll('.portal-order-invoice-detail,.portal-order-track-detail').forEach(function(el){el.style.setProperty('display','none','important');el.classList.remove('is-active');}); t.style.setProperty('display','block','important'); t.classList.add('is-active'); window.scrollTo({top:0,behavior:'smooth'}); } if(window.openOrderTracking){try{window.openOrderTracking(btn);}catch(e){}} })(this); return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="font-size:13px; padding:7px 14px; cursor:pointer;">
-                🚚 Track Courier
+                <i class="fi fi-rr-truck-side" aria-hidden="true"></i> Track Courier
               </button>
-              ${safeSupportUrl ? `<a href="${safeSupportUrl}" target="_blank" rel="noopener" class="portal-button-secondary" style="font-size:13px; padding:7px 14px;">💬 Contact Support</a>` : ""}
+              ${safeSupportUrl ? `<a href="${safeSupportUrl}" target="_blank" rel="noopener" class="portal-button-secondary" style="font-size:13px; padding:7px 14px;"><i class="fi fi-rr-comment-alt" aria-hidden="true"></i> Contact Support</a>` : ""}
             </div>
             {% if order.shipping_address %}
               <div style="font-size:13px; color:var(--portal-text-muted);">
@@ -5222,150 +5512,98 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
         <!-- Top Navigation / Action Bar -->
         <div class="portal-invoice-nav-bar">
           <button type="button" class="portal-button-secondary portal-btn-back-to-orders" onclick="(function(){ document.querySelectorAll('.portal-order-invoice-detail').forEach(function(el){el.style.setProperty('display','none','important');el.classList.remove('is-active');}); document.querySelectorAll('.portal-order-card').forEach(function(c){c.style.setProperty('display','block','important');}); window.scrollTo({top:0,behavior:'smooth'}); if(window.closeOrderInvoice){try{window.closeOrderInvoice();}catch(e){}} })(); return false;" style="font-weight:600; font-size:14px; padding:9px 18px; gap:6px; cursor:pointer;">
-            ← Back to All Orders
+            <i class="fi fi-rr-arrow-small-left" aria-hidden="true"></i> Back to All Orders
           </button>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="portal-button portal-btn-print-invoice" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-index="{{ forloop.index }}" style="font-size:14px; padding:9px 18px; gap:6px; cursor:pointer;">
-              🖨️ Download / Print Invoice
+              <i class="fi fi-rr-print" aria-hidden="true"></i> Download / Print Invoice
             </button>
             <button type="button" class="portal-button-secondary portal-btn-track-order" onclick="if(window.openOrderTracking){window.openOrderTracking(this);} return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="font-size:14px; padding:9px 16px; cursor:pointer;">
-              🚚 Track Courier
+              <i class="fi fi-rr-truck-side" aria-hidden="true"></i> Track Courier
             </button>
           </div>
         </div>
 
-        <!-- Branded Printable Invoice Sheet -->
+        <!-- Exact Shopify Default Printable Invoice Sheet -->
         <div class="portal-invoice-paper" id="portal-invoice-doc-{{ order.id }}" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-index="{{ forloop.index }}">
           <!-- Header -->
-          <div class="portal-invoice-header">
+          <div class="shopify-inv-columns">
+            <h1 class="shopify-inv-title">Invoice</h1>
             <div>
-              <div class="portal-invoice-brand">{{ shop.name | default: "Store Account Portal" | escape }}</div>
-              <div style="font-size:13px; color:var(--portal-text-muted); margin-top:4px; font-weight:500;">
-                Official Tax Invoice & Order Receipt
-              </div>
-            </div>
-            <div style="text-align:right;">
-              <div style="display:inline-block; background:#FAF7F2; border:1px solid var(--portal-gold-border); padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; color:var(--portal-gold-dark); text-transform:uppercase; letter-spacing:0.08em; margin-bottom:6px;">
-                Tax Invoice
-              </div>
-              <div style="font-family:var(--portal-heading-font); font-size:28px; font-weight:400; color:var(--portal-text); line-height:1.15;">
-                {{ order.name | escape }}
-              </div>
-              <div style="font-size:13px; color:var(--portal-text-muted); margin-top:4px;">
-                Placed on {{ order.created_at | date: "%B %d, %Y" }}
-              </div>
-              <div style="display:flex; gap:6px; justify-content:flex-end; margin-top:8px;">
-                {% if order.financial_status == 'paid' %}
-                  <span class="portal-status-pill paid">● Paid</span>
-                {% else %}
-                  <span class="portal-status-pill unfulfilled">{{ order.financial_status | escape }}</span>
-                {% endif %}
-                {% if order.fulfillment_status == 'fulfilled' %}
-                  <span class="portal-status-pill fulfilled">● Fulfilled</span>
-                {% else %}
-                  <span class="portal-status-pill unfulfilled">● {{ order.fulfillment_status | default: "Processing" | escape }}</span>
-                {% endif %}
-              </div>
+              <p class="shopify-inv-order-meta">
+                <strong>Order {{ order.name | escape }}</strong><br />
+                {{ order.created_at | date: "%B %e, %Y" }}
+              </p>
             </div>
           </div>
 
-          <!-- Parties & Dispatch Metadata Grid -->
-          <div class="portal-invoice-meta-grid">
-            <!-- Billed To -->
-            <div>
-              <div class="portal-invoice-meta-title">Billed To</div>
-              <div style="font-size:15px; font-weight:600; color:var(--portal-text);">
-                {{ order.billing_address.name | default: customer.name | escape }}
-              </div>
-              <div class="portal-invoice-meta-body" style="color:var(--portal-text-muted); margin-top:3px;">
-                {% if order.billing_address %}
-                  {% if order.billing_address.company %}{{ order.billing_address.company | escape }}<br/>{% endif %}
-                  {{ order.billing_address.address1 | escape }}<br/>
-                  {% if order.billing_address.address2 %}{{ order.billing_address.address2 | escape }}<br/>{% endif %}
-                  {{ order.billing_address.city | escape }}, {{ order.billing_address.province | escape }} {{ order.billing_address.zip | escape }}<br/>
-                  {{ order.billing_address.country | escape }}
-                  {% if order.billing_address.phone %}<br/>Phone: {{ order.billing_address.phone | escape }}{% endif %}
-                {% else %}
-                  {{ customer.email | escape }}
-                {% endif %}
-              </div>
+          <!-- From / Bill to / Ship to -->
+          <div class="shopify-inv-addresses">
+            <div class="shopify-inv-address">
+              <strong>From</strong>
+              {{ shop.name | escape }}<br />
+              {% if shop.address %}
+                {% if shop.address.address1 != blank %}{{ shop.address.address1 | escape }}<br />{% endif %}
+                {% if shop.address.address2 != blank %}{{ shop.address.address2 | escape }}<br />{% endif %}
+                {% if shop.address.city != blank %}{{ shop.address.city | escape }}{% if shop.address.province_code != blank %}, {{ shop.address.province_code | escape }}{% elsif shop.address.province != blank %}, {{ shop.address.province | escape }}{% endif %}{% if shop.address.zip != blank %} {{ shop.address.zip | upcase | escape }}{% endif %}<br />{% endif %}
+                {% if shop.address.country != blank %}{{ shop.address.country | escape }}<br />{% endif %}
+              {% endif %}
+              {% if shop.phone != blank %}{{ shop.phone | escape }}<br />{% endif %}
+              {% if shop.email != blank %}{{ shop.email | escape }}{% endif %}
             </div>
 
-            <!-- Shipped To -->
-            <div>
-              <div class="portal-invoice-meta-title">Shipped To</div>
-              <div style="font-size:15px; font-weight:600; color:var(--portal-text);">
-                {{ order.shipping_address.name | default: customer.name | escape }}
-              </div>
-              <div class="portal-invoice-meta-body" style="color:var(--portal-text-muted); margin-top:3px;">
-                {% if order.shipping_address %}
-                  {% if order.shipping_address.company %}{{ order.shipping_address.company | escape }}<br/>{% endif %}
-                  {{ order.shipping_address.address1 | escape }}<br/>
-                  {% if order.shipping_address.address2 %}{{ order.shipping_address.address2 | escape }}<br/>{% endif %}
-                  {{ order.shipping_address.city | escape }}, {{ order.shipping_address.province | escape }} {{ order.shipping_address.zip | escape }}<br/>
-                  {{ order.shipping_address.country | escape }}
-                  {% if order.shipping_address.phone %}<br/>Phone: {{ order.shipping_address.phone | escape }}{% endif %}
-                {% else %}
-                  No physical shipping address recorded
-                {% endif %}
-              </div>
+            <div class="shopify-inv-address">
+              <strong>Bill to</strong>
+              {% if order.billing_address %}
+                {% if order.billing_address.name != blank %}{{ order.billing_address.name | escape }}<br />{% else %}{{ customer.name | escape }}<br />{% endif %}
+                {% if order.billing_address.company != blank %}{{ order.billing_address.company | escape }}<br />{% endif %}
+                {% if order.billing_address.address1 != blank %}{{ order.billing_address.address1 | escape }}<br />{% endif %}
+                {% if order.billing_address.address2 != blank %}{{ order.billing_address.address2 | escape }}<br />{% endif %}
+                {% if order.billing_address.city != blank %}{{ order.billing_address.city | escape }}{% if order.billing_address.province_code != blank %}, {{ order.billing_address.province_code | escape }}{% elsif order.billing_address.province != blank %}, {{ order.billing_address.province | escape }}{% endif %}{% if order.billing_address.zip != blank %} {{ order.billing_address.zip | upcase | escape }}{% endif %}<br />{% endif %}
+                {% if order.billing_address.country != blank %}{{ order.billing_address.country | escape }}<br />{% endif %}
+                {% if order.billing_address.phone != blank %}{{ order.billing_address.phone | escape }}{% endif %}
+              {% else %}
+                {{ customer.name | escape }}<br />
+                {{ customer.email | escape }}
+              {% endif %}
             </div>
 
-            <!-- Dispatch & Payment Info -->
-            <div>
-              <div class="portal-invoice-meta-title">Dispatch & Payment Details</div>
-              <div class="portal-invoice-meta-body">
-                <div><strong>Payment Status:</strong> {{ order.financial_status_label | default: order.financial_status | capitalize }}</div>
-                <div style="margin-top:3px;"><strong>Delivery Method:</strong> {{ order.shipping_methods.first.title | default: "Standard Delivery" }}</div>
-                {% if order.fulfillments.size > 0 %}
-                  {% assign f = order.fulfillments.first %}
-                  {% if f.fulfillment_type == 'pickup' or order.pickup_in_store or f.service == 'pickup' %}
-                    <div style="margin-top:5px; padding:6px 10px; background:#F0FDF4; border:1px solid #BBF7D0; border-radius:6px;">
-                      <div style="color:#166534; font-weight:700; font-size:14px;">🏬 Local Store Pickup</div>
-                      {% if f.location %}
-                        <div style="font-size:13px; color:#15803D; margin-top:2px;"><strong>Location:</strong> {{ f.location.name }}</div>
-                        {% if f.location.address %}
-                          <div style="font-size:13px; color:#166534;">{{ f.location.address.address1 }}{% if f.location.address.city %}, {{ f.location.address.city }}{% endif %}</div>
-                        {% endif %}
-                      {% endif %}
-                      <div style="margin-top:3px;"><span class="portal-status-pill fulfilled" style="font-size:11px;">Ready for Pickup</span></div>
-                    </div>
-                  {% else %}
-                    <div style="margin-top:3px;"><strong>Courier Partner:</strong> {{ f.tracking_company | default: "Standard Carrier" }}</div>
-                    {% if f.tracking_number %}
-                      <div style="margin-top:2px;"><strong>Tracking Reference:</strong> {{ f.tracking_number }}</div>
-                    {% endif %}
-                    {% if f.tracking_url %}
-                      <div style="margin-top:4px;"><a href="{{ f.tracking_url }}" target="_blank" rel="noopener noreferrer" style="color:var(--portal-primary); font-weight:600; text-decoration:underline;">Track Shipment ↗</a></div>
-                    {% endif %}
-                  {% endif %}
-                {% endif %}
+            {% if order.shipping_address %}
+              <div class="shopify-inv-address">
+                <strong>Ship to</strong>
+                {% if order.shipping_address.name != blank %}{{ order.shipping_address.name | escape }}<br />{% else %}{{ customer.name | escape }}<br />{% endif %}
+                {% if order.shipping_address.company != blank %}{{ order.shipping_address.company | escape }}<br />{% endif %}
+                {% if order.shipping_address.address1 != blank %}{{ order.shipping_address.address1 | escape }}<br />{% endif %}
+                {% if order.shipping_address.address2 != blank %}{{ order.shipping_address.address2 | escape }}<br />{% endif %}
+                {% if order.shipping_address.city != blank %}{{ order.shipping_address.city | escape }}{% if order.shipping_address.province_code != blank %}, {{ order.shipping_address.province_code | escape }}{% elsif order.shipping_address.province != blank %}, {{ order.shipping_address.province | escape }}{% endif %}{% if order.shipping_address.zip != blank %} {{ order.shipping_address.zip | upcase | escape }}{% endif %}<br />{% endif %}
+                {% if order.shipping_address.country != blank %}{{ order.shipping_address.country | escape }}<br />{% endif %}
+                {% if order.shipping_address.phone != blank %}{{ order.shipping_address.phone | escape }}{% endif %}
               </div>
-            </div>
+            {% endif %}
           </div>
 
-          <!-- Line Items Table -->
-          <div style="overflow-x:auto;">
-            <table class="portal-invoice-table">
+          <hr class="shopify-inv-hr" />
+
+          <h2 class="shopify-inv-section-title">Order Details</h2>
+
+          <!-- Line Items Table (Shopify Default table-tabular) -->
+          <div class="shopify-inv-table-wrap">
+            <table class="shopify-inv-table table-tabular">
               <thead>
                 <tr>
-                  <th>Item & Specification</th>
-                  <th style="text-align:center;">SKU</th>
-                  <th style="text-align:right;">Unit Price</th>
-                  <th style="text-align:center;">Qty</th>
-                  <th style="text-align:right;">Total</th>
+                  <th scope="col" style="width: 15%;">Quantity</th>
+                  <th scope="col" style="width: 55%;">Item</th>
+                  <th scope="col" style="width: 30%; text-align: right;">Price</th>
                 </tr>
               </thead>
               <tbody>
                 {% for line in order.line_items limit: 50 %}
-                  {% if line.final_price_set.presentment_money.amount != blank %}
-                    {% assign inv_unit = line.final_price_set.presentment_money.amount %}
-                  {% elsif line.price_set.presentment_money.amount != blank %}
-                    {% assign inv_unit = line.price_set.presentment_money.amount %}
-                  {% elsif line.price != blank %}
-                    {% assign inv_unit = line.price | money_without_currency %}
+                  {% if line.original_line_price_set.presentment_money.amount != blank %}
+                    {% assign inv_orig_sub = line.original_line_price_set.presentment_money.amount %}
+                  {% elsif line.original_line_price != blank %}
+                    {% assign inv_orig_sub = line.original_line_price | money_without_currency %}
                   {% else %}
-                    {% assign inv_unit = "0.00" %}
+                    {% assign inv_orig_sub = "" %}
                   {% endif %}
                   {% if line.final_line_price_set.presentment_money.amount != blank %}
                     {% assign inv_sub = line.final_line_price_set.presentment_money.amount %}
@@ -5373,38 +5611,34 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
                     {% assign inv_sub = line.original_line_price_set.presentment_money.amount %}
                   {% elsif line.final_line_price != blank %}
                     {% assign inv_sub = line.final_line_price | money_without_currency %}
+                  {% elsif line.price != blank %}
+                    {% assign inv_sub = line.price | money_without_currency %}
                   {% else %}
-                    {% assign inv_sub = inv_unit %}
+                    {% assign inv_sub = "0.00" %}
                   {% endif %}
                   <tr>
+                    <td scope="row">{{ line.quantity }}</td>
                     <td>
-                      <div style="display:flex; align-items:center; gap:12px;">
-                        {% if line.image %}
-                          <img src="{{ line.image | image_url: width: 100 }}" alt="{{ line.title | escape }}" loading="lazy" decoding="async" style="width:44px; height:44px; object-fit:cover; border-radius:6px; border:1px solid var(--portal-border-light); flex-shrink:0;" />
-                        {% endif %}
-                        <div>
-                          <div style="font-family:var(--portal-font-editorial); font-size:16px; font-weight:500; color:var(--portal-text);">
-                            {{ line.title | escape }}
-                          </div>
-                          {% if line.variant_title and line.variant_title != 'Default Title' %}
-                            <div style="font-size:12px; color:var(--portal-text-muted); margin-top:2px;">
-                              Variant: {{ line.variant_title | escape }}
-                            </div>
-                          {% endif %}
+                      <div class="shopify-inv-item-title">{{ line.title | escape }}</div>
+                      {% if line.variant_title and line.variant_title != 'Default Title' %}
+                        <div class="shopify-inv-subdued">{{ line.variant_title | escape }}</div>
+                      {% endif %}
+                      {% if line.sku != blank %}
+                        <div class="shopify-inv-subdued">SKU: {{ line.sku | escape }}</div>
+                      {% endif %}
+                      {% if line.line_level_discount_allocations.size > 0 %}
+                        <div class="shopify-inv-subdued">
+                          {% for discount_allocation in line.line_level_discount_allocations %}
+                            {{ discount_allocation.discount_application.title | escape }} (-{{ discount_allocation.amount | money }}){% unless forloop.last %}<br />{% endunless %}
+                          {% endfor %}
                         </div>
-                      </div>
+                      {% endif %}
                     </td>
-                    <td style="text-align:center; font-size:13px; color:var(--portal-text-muted);">
-                      {{ line.sku | default: "—" | escape }}
-                    </td>
-                    <td style="text-align:right;" class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ inv_unit }}">
-                      {{ curr_symbol }}{{ inv_unit }}
-                    </td>
-                    <td style="text-align:center; font-weight:600;">
-                      {{ line.quantity }}
-                    </td>
-                    <td style="text-align:right; font-weight:600; color:var(--portal-primary);" class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ inv_sub }}">
-                      {{ curr_symbol }}{{ inv_sub }}
+                    <td style="text-align: right; white-space: nowrap;">
+                      {% if inv_orig_sub != blank and inv_orig_sub != inv_sub %}
+                        <span class="shopify-inv-subdued" style="margin-right: 6px;"><s class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ inv_orig_sub }}">{{ curr_symbol }}{{ inv_orig_sub }}</s></span>
+                      {% endif %}
+                      <span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ inv_sub }}">{{ curr_symbol }}{{ inv_sub }}</span>
                     </td>
                   </tr>
                 {% endfor %}
@@ -5412,54 +5646,116 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
             </table>
           </div>
 
-          <!-- Financial Calculation Breakdown -->
-          <div style="display:flex; justify-content:flex-end; margin:16px 0;">
-            <div class="portal-invoice-calc-box">
-              <div class="portal-invoice-calc-row">
-                <span>Subtotal</span>
-                <span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ calc_subtotal }}">{{ curr_symbol }}{{ calc_subtotal }}</span>
-              </div>
-              {% if calc_discounts != "0.00" and calc_discounts != "0" %}
-                <div class="portal-invoice-calc-row" style="color:#166534;">
-                  <span>Offers & Discounts Applied{% if order.discount_applications.size > 0 %} ({{ order.discount_applications.first.title }}){% endif %}</span>
-                  <span>-{{ curr_symbol }}{{ calc_discounts }}</span>
-                </div>
+          <!-- Note / Payment Details & Financial Totals -->
+          <div class="shopify-inv-summary-row">
+            <div class="shopify-inv-notes-col">
+              {% if order.note != blank %}
+                <h3 class="shopify-inv-sub-title">Note</h3>
+                <p class="shopify-inv-note-text">{{ order.note | escape }}</p>
               {% endif %}
-              <div class="portal-invoice-calc-row">
-                <span>Insured Shipping & Handling</span>
-                <span>{% if calc_shipping != "0.00" and calc_shipping != "0" %}{{ curr_symbol }}{{ calc_shipping }}{% else %}Complimentary (Free){% endif %}</span>
-              </div>
-              <div class="portal-invoice-calc-row" style="margin-bottom:12px;">
-                <span>Taxes (GST / VAT)</span>
-                <span>{% if calc_tax != "0.00" and calc_tax != "0" %}{{ curr_symbol }}{{ calc_tax }}{% else %}Included{% endif %}</span>
-              </div>
 
-              <div class="portal-invoice-calc-total">
-                <span style="font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--portal-gold-dark);">Invoice Grand Total</span>
-                <span class="portal-order-total-price" style="font-family:var(--portal-heading-font); font-size:25px; color:var(--portal-primary);" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ order_total }}">
-                  {{ curr_symbol }}{{ order_total }}
-                </span>
-              </div>
+              <h3 class="shopify-inv-sub-title">Payment Details</h3>
+              <p class="shopify-inv-note-text" style="margin-bottom: 0;">
+                Payment status: {{ order.financial_status_label | default: order.financial_status | capitalize | escape }}<br />
+                {% if order.transactions.size > 0 and order.transactions.first.gateway_display_name != blank %}
+                  Payment method: {{ order.transactions.first.gateway_display_name | escape }}<br />
+                {% endif %}
+                {% if order.shipping_methods.size > 0 %}
+                  Shipping method: {{ order.shipping_methods.first.title | escape }}
+                {% endif %}
+              </p>
+            </div>
 
-              <div class="portal-invoice-calc-row" style="margin-top:8px; padding-top:6px; border-top:1px dashed var(--portal-border-light);">
-                <span>Amount Paid</span>
-                <span style="font-weight:600; color:var(--portal-text);">{{ curr_symbol }}{{ order_total }}</span>
-              </div>
-              <div class="portal-invoice-calc-row" style="margin-top:4px; margin-bottom:0;">
-                <span>Balance Remaining</span>
-                <span style="font-weight:600; color:#166534;">{{ curr_symbol }}0.00</span>
-              </div>
+            <div class="shopify-inv-totals-col">
+              <table class="shopify-inv-totals-table">
+                <tbody>
+                  <tr>
+                    <td>Subtotal:</td>
+                    <td>
+                      <span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ calc_subtotal }}">{{ curr_symbol }}{{ calc_subtotal }}</span>
+                    </td>
+                  </tr>
+
+                  {% if order.cart_level_discount_applications.size > 0 %}
+                    {% for discount_application in order.cart_level_discount_applications %}
+                      <tr>
+                        <td>Discount ({{ discount_application.title | escape }}):</td>
+                        <td>-{{ discount_application.total_allocated_amount | money }}</td>
+                      </tr>
+                    {% endfor %}
+                  {% elsif calc_discounts != "0.00" and calc_discounts != "0" %}
+                    <tr>
+                      <td>Discount{% if order.discount_applications.size > 0 %} ({{ order.discount_applications.first.title | escape }}){% endif %}:</td>
+                      <td>-<span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ calc_discounts }}">{{ curr_symbol }}{{ calc_discounts }}</span></td>
+                    </tr>
+                  {% endif %}
+
+                  {% if order.shipping_methods.size > 0 %}
+                    {% for shipping_method in order.shipping_methods %}
+                      <tr>
+                        <td>Shipping ({{ shipping_method.title | escape }}):</td>
+                        <td>{{ shipping_method.price | money }}</td>
+                      </tr>
+                    {% endfor %}
+                  {% elsif order.shipping_address %}
+                    <tr>
+                      <td>Shipping:</td>
+                      <td>
+                        <span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ calc_shipping }}">{{ curr_symbol }}{{ calc_shipping }}</span>
+                      </td>
+                    </tr>
+                  {% endif %}
+
+                  {% if order.tax_lines.size > 0 %}
+                    {% for tax_line in order.tax_lines %}
+                      <tr>
+                        <td>{{ tax_line.title | escape }} ({{ tax_line.rate_percentage }}%):</td>
+                        <td>{{ tax_line.price | money }}</td>
+                      </tr>
+                    {% endfor %}
+                  {% elsif calc_tax != "0.00" and calc_tax != "0" %}
+                    <tr>
+                      <td>Total tax:</td>
+                      <td>
+                        <span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ calc_tax }}">{{ curr_symbol }}{{ calc_tax }}</span>
+                      </td>
+                    </tr>
+                  {% endif %}
+
+                  <tr class="shopify-inv-total-line">
+                    <td>Total:</td>
+                    <td>
+                      <span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ order_total }}">{{ curr_symbol }}{{ order_total }}</span>
+                    </td>
+                  </tr>
+
+                  {% if order.total_refunded_amount and order.total_refunded_amount > 0 %}
+                    <tr class="shopify-inv-paid-line">
+                      <td>Refunded:</td>
+                      <td>-{{ order.total_refunded_amount | money }}</td>
+                    </tr>
+                  {% endif %}
+
+                  {% if order.financial_status == 'paid' %}
+                    <tr class="shopify-inv-paid-line">
+                      <td>Total paid:</td>
+                      <td>
+                        <span class="portal-order-total-price" data-currency="{{ order_curr }}" data-symbol="{{ curr_symbol }}" data-amount="{{ order_total }}">{{ curr_symbol }}{{ order_total }}</span>
+                      </td>
+                    </tr>
+                  {% endif %}
+                </tbody>
+              </table>
             </div>
           </div>
 
-          <!-- Invoice Footer -->
-          <div class="portal-invoice-footer-strip" style="border-top:1px dashed var(--portal-gold-border); padding-top:12px; margin-top:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-            <div style="font-size:12px; color:var(--portal-text-muted); line-height:1.45;">
-              Thank you for choosing {{ shop.name | escape }}.
-            </div>
-            <div style="font-size:12px; color:var(--portal-text-muted); text-align:right;">
-              Generated via Customer Account Portal &bull; {{ shop.name | escape }}
-            </div>
+          <!-- Shopify Default Invoice Footer -->
+          <div class="shopify-inv-footer portal-invoice-footer-strip">
+            {% if shop.email != blank %}
+              If you have any questions, please send an email to <u>{{ shop.email | escape }}</u>
+            {% else %}
+              Thank you for shopping with {{ shop.name | escape }}.
+            {% endif %}
           </div>
         </div>
       </div>
@@ -5528,17 +5824,17 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
         <!-- Top Action Bar -->
         <div class="portal-track-topbar">
           <button type="button" class="portal-button-secondary portal-btn-back-to-orders" onclick="if(window.closeOrderTracking){window.closeOrderTracking();} return false;" style="font-weight:600; font-size:14px; padding:9px 18px; gap:6px; cursor:pointer;">
-            ← Back to All Orders
+            <i class="fi fi-rr-arrow-small-left" aria-hidden="true"></i> Back to All Orders
           </button>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             <span class="portal-track-sync-pill" data-track-sync-status>
               <span style="color:var(--portal-primary);">●</span> Ready
             </span>
             <button type="button" class="portal-button-secondary portal-btn-refresh-tracking" onclick="if(window.refreshOrderTracking){window.refreshOrderTracking('{{ order.id }}', this);} return false;" style="font-size:13px; padding:8px 13px; cursor:pointer;" title="Refresh live courier scans">
-              ↻ Refresh
+              <i class="fi fi-rr-refresh" aria-hidden="true"></i> Refresh
             </button>
             <button type="button" class="portal-button portal-btn-view-invoice" onclick="if(window.openOrderInvoice){window.openOrderInvoice(this);} return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="font-size:13px; padding:8px 15px; font-weight:600; cursor:pointer;">
-              📄 View Invoice
+              <i class="fi fi-rr-document" aria-hidden="true"></i> View Invoice
             </button>
           </div>
         </div>
@@ -5547,7 +5843,7 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
         <div class="portal-track-hero-card">
           <div class="portal-track-hero-left">
             <div class="portal-track-check-badge{% if order.cancelled %} is-cancelled{% endif %}" data-track-check-badge>
-              {% if order.cancelled %}✕{% elsif tr_step >= 2 %}🚚{% else %}✓{% endif %}
+              {% if order.cancelled %}<i class="fi fi-rr-cross-small" aria-hidden="true"></i>{% elsif tr_step >= 2 %}<i class="fi fi-rr-truck-side" aria-hidden="true"></i>{% else %}<i class="fi fi-rr-check" aria-hidden="true"></i>{% endif %}
             </div>
             <div>
               <div style="font-size:12px; color:var(--portal-text-muted); font-weight:500;">
@@ -5581,32 +5877,33 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
 
               <div class="portal-track-stepper" data-track-stepper>
                 {% if order.cancelled %}
-                  <div style="grid-column:1/-1; padding:12px 16px; background:#FEF2F2; border:1px solid #FECACA; border-radius:8px; color:#991B1B; font-size:13.5px; font-weight:500;">
-                    ✕ This order was cancelled{% if order.cancelled_at %} on {{ order.cancelled_at | date: "%B %d, %Y" }}{% endif %}{% if order.cancel_reason_label %} ({{ order.cancel_reason_label | escape }}){% endif %}.
+                  <div style="grid-column:1/-1; padding:12px 16px; background:#FEF2F2; border:1px solid #FECACA; border-radius:8px; color:#991B1B; font-size:13.5px; font-weight:500; display:flex; align-items:center; gap:6px;">
+                    <i class="fi fi-rr-cross-small" aria-hidden="true"></i>
+                    <span>This order was cancelled{% if order.cancelled_at %} on {{ order.cancelled_at | date: "%B %d, %Y" }}{% endif %}{% if order.cancel_reason_label %} ({{ order.cancel_reason_label | escape }}){% endif %}.</span>
                   </div>
                 {% else %}
                   <div class="portal-track-step {% if tr_step > 1 %}is-done{% elsif tr_step == 1 %}is-current{% endif %}">
-                    <div class="portal-track-step-dot">✓</div>
+                    <div class="portal-track-step-dot"><i class="fi fi-rr-check" aria-hidden="true"></i></div>
                     <div>
                       <div class="portal-track-step-label">Confirmed</div>
                       <div class="portal-track-step-date">{{ order.created_at | date: "%b %d" }}</div>
                     </div>
                   </div>
                   <div class="portal-track-step {% if tr_step > 2 %}is-done{% elsif tr_step == 2 %}is-current{% endif %}">
-                    <div class="portal-track-step-dot">{% if tr_step > 2 %}✓{% else %}2{% endif %}</div>
+                    <div class="portal-track-step-dot">{% if tr_step > 2 %}<i class="fi fi-rr-check" aria-hidden="true"></i>{% else %}2{% endif %}</div>
                     <div>
                       <div class="portal-track-step-label">{% if tr_is_pickup %}Preparing{% else %}On its way{% endif %}</div>
                       {% if tr_shipped_at != blank %}<div class="portal-track-step-date">{{ tr_shipped_at }}</div>{% endif %}
                     </div>
                   </div>
                   <div class="portal-track-step {% if tr_step > 3 %}is-done{% elsif tr_step == 3 %}is-current{% endif %}">
-                    <div class="portal-track-step-dot">{% if tr_step > 3 %}✓{% else %}3{% endif %}</div>
+                    <div class="portal-track-step-dot">{% if tr_step > 3 %}<i class="fi fi-rr-check" aria-hidden="true"></i>{% else %}3{% endif %}</div>
                     <div>
                       <div class="portal-track-step-label">{% if tr_is_pickup %}Ready for pickup{% else %}Out for delivery{% endif %}</div>
                     </div>
                   </div>
                   <div class="portal-track-step {% if tr_step >= 4 %}is-done{% endif %}">
-                    <div class="portal-track-step-dot">{% if tr_step >= 4 %}✓{% else %}4{% endif %}</div>
+                    <div class="portal-track-step-dot">{% if tr_step >= 4 %}<i class="fi fi-rr-check" aria-hidden="true"></i>{% else %}4{% endif %}</div>
                     <div>
                       <div class="portal-track-step-label">{% if tr_is_pickup %}Picked up{% else %}Delivered{% endif %}</div>
                     </div>
@@ -5627,7 +5924,7 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
               <div data-track-shipments-body>
                 {% if tr_is_pickup %}
                   <div class="portal-track-shipment-box" style="background:#F0FDF4; border-color:#BBF7D0;">
-                    <div style="font-size:15px; font-weight:700; color:#166534;">🏬 Local Store Pickup</div>
+                    <div style="font-size:15px; font-weight:700; color:#166534; display:inline-flex; align-items:center; gap:6px;"><i class="fi fi-rr-shop" aria-hidden="true"></i> Local Store Pickup</div>
                     {% if order.fulfillments.first.location %}
                       <div style="font-size:13.5px; color:#15803D; margin-top:4px;"><strong>Location:</strong> {{ order.fulfillments.first.location.name | escape }}</div>
                       {% if order.fulfillments.first.location.address %}
@@ -5640,8 +5937,8 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
                     <div class="portal-track-shipment-head">
                       <div>
                         <div style="font-size:11.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--portal-gold-dark);">Courier Shipment</div>
-                        <div style="font-size:15px; font-weight:600; color:var(--portal-text); margin-top:2px;">
-                          🚚 {{ tr_company | default: order.shipping_methods.first.title | default: "Assigned Courier" | escape }}
+                        <div style="font-size:15px; font-weight:600; color:var(--portal-text); margin-top:2px; display:inline-flex; align-items:center; gap:6px;">
+                          <i class="fi fi-rr-truck-side" aria-hidden="true"></i> {{ tr_company | default: order.shipping_methods.first.title | default: "Assigned Courier" | escape }}
                         </div>
                       </div>
                       <span class="portal-status-pill fulfilled">● {{ tr_badge }}</span>
@@ -5659,7 +5956,7 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
                         {% if tr_url != blank %}
                           {% unless tr_url contains '/orders/' %}
                             <a href="{{ tr_url }}" target="_blank" rel="noopener noreferrer" class="portal-btn-sm" style="color:var(--portal-primary); font-weight:600;">
-                              Track on {{ tr_company | default: "Carrier Site" | escape }} ↗
+                              Track on {{ tr_company | default: "Carrier Site" | escape }} <i class="fi fi-rr-arrow-up-right-from-square" aria-hidden="true"></i>
                             </a>
                           {% endunless %}
                         {% endif %}
@@ -5677,13 +5974,13 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
                             {% if tr_number != blank %}Tracking number {{ tr_number | escape }} has been assigned to your package.{% else %}Your order has been fulfilled and dispatched.{% endif %}
                           </div>
                           {% if tr_shipped_at != blank %}
-                            <div class="portal-track-event-meta"><span>🕒 {{ tr_shipped_at }}</span></div>
+                            <div class="portal-track-event-meta"><span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-clock" aria-hidden="true"></i> {{ tr_shipped_at }}</span></div>
                           {% endif %}
                         </li>
                         <li class="portal-track-event">
                           <div class="portal-track-event-title">Order Confirmed</div>
                           <div class="portal-track-event-msg">Order {{ order.name | escape }} was confirmed and queued for packing.</div>
-                          <div class="portal-track-event-meta"><span>🕒 {{ order.created_at | date: "%b %d, %Y at %I:%M %p" }}</span></div>
+                          <div class="portal-track-event-meta"><span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-clock" aria-hidden="true"></i> {{ order.created_at | date: "%b %d, %Y at %I:%M %p" }}</span></div>
                         </li>
                       </ul>
                     </div>
@@ -5691,7 +5988,7 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
                 {% else %}
                   <div class="portal-track-shipment-box">
                     <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
-                      <span style="font-size:20px;">📦</span>
+                      <span style="font-size:20px; color:var(--portal-primary);"><i class="fi fi-rr-box-open" aria-hidden="true"></i></span>
                       <div>
                         <div style="font-size:14.5px; font-weight:600; color:var(--portal-text);">Preparing Shipment</div>
                         <div style="font-size:13px; color:var(--portal-text-muted);">Tracking number and courier scan updates will appear automatically once your order is dispatched.</div>
@@ -5706,13 +6003,13 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
                           <li class="portal-track-event is-latest">
                             <div class="portal-track-event-title">Order Cancelled</div>
                             <div class="portal-track-event-msg">{{ order.cancel_reason_label | default: "Order was cancelled." | escape }}</div>
-                            {% if order.cancelled_at %}<div class="portal-track-event-meta"><span>🕒 {{ order.cancelled_at | date: "%b %d, %Y at %I:%M %p" }}</span></div>{% endif %}
+                            {% if order.cancelled_at %}<div class="portal-track-event-meta"><span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-clock" aria-hidden="true"></i> {{ order.cancelled_at | date: "%b %d, %Y at %I:%M %p" }}</span></div>{% endif %}
                           </li>
                         {% endif %}
                         <li class="portal-track-event{% unless order.cancelled %} is-latest{% endunless %}">
                           <div class="portal-track-event-title">Order Confirmed</div>
                           <div class="portal-track-event-msg">We received your order {{ order.name | escape }} and notified our fulfillment team.</div>
-                          <div class="portal-track-event-meta"><span>🕒 {{ order.created_at | date: "%b %d, %Y at %I:%M %p" }}</span></div>
+                          <div class="portal-track-event-meta"><span style="display:inline-flex;align-items:center;gap:4px;"><i class="fi fi-rr-clock" aria-hidden="true"></i> {{ order.created_at | date: "%b %d, %Y at %I:%M %p" }}</span></div>
                         </li>
                       </ul>
                     </div>
@@ -5820,7 +6117,7 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
                         {% if line.image %}
                           <img src="{{ line.image | image_url: width: 120 }}" alt="{{ line.title | escape }}" loading="lazy" />
                         {% else %}
-                          <span style="font-size:20px;">📦</span>
+                          <span style="font-size:20px; color:var(--portal-primary);"><i class="fi fi-rr-box-open" aria-hidden="true"></i></span>
                         {% endif %}
                         <span class="portal-track-qty-badge">{{ line.quantity }}</span>
                       </div>
@@ -5871,9 +6168,9 @@ function renderOrdersPanel(pathPrefix: string, supportUrl = "", appSettings: any
 
               <div style="margin-top:16px; padding-top:14px; border-top:1px dashed var(--portal-border); display:flex; flex-direction:column; gap:8px;">
                 <button type="button" class="portal-button-secondary portal-btn-view-invoice" onclick="if(window.openOrderInvoice){window.openOrderInvoice(this);} return false;" data-order-id="{{ order.id }}" data-order-name="{{ order.name | escape }}" data-order-number="{{ order.order_number }}" data-order-index="{{ forloop.index }}" style="width:100%; justify-content:center; font-size:13px; padding:9px 14px; cursor:pointer;">
-                  📄 Open Tax Invoice &amp; Receipt
+                  <i class="fi fi-rr-document" aria-hidden="true"></i> Open Tax Invoice &amp; Receipt
                 </button>
-                ${safeSupportUrl ? `<a href="${safeSupportUrl}" target="_blank" rel="noopener" class="portal-button-secondary" style="width:100%; justify-content:center; font-size:13px; padding:9px 14px;">💬 Need Help? Contact Support</a>` : ""}
+                ${safeSupportUrl ? `<a href="${safeSupportUrl}" target="_blank" rel="noopener" class="portal-button-secondary" style="width:100%; justify-content:center; font-size:13px; padding:9px 14px;"><i class="fi fi-rr-comment-alt" aria-hidden="true"></i> Need Help? Contact Support</a>` : ""}
               </div>
             </div>
           </div>
@@ -5897,6 +6194,13 @@ function renderAddressesPanel(config: any, pathPrefix: string, appSettings: any 
   const reqCity = reqFields.city !== false;
   const reqZip = reqFields.zip !== false;
   const reqPhone = reqFields.phone === true;
+  const allowedCountries = getAllowedCountries(appSettings);
+  const countryOptionsHtml =
+    allowedCountries.length > 0
+      ? `${allowedCountries.length > 1 ? '<option value="">Select a country</option>' : ""}${allowedCountries
+          .map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`)
+          .join("")}`
+      : "{{ all_country_option_tags }}";
   const addressCardHtml = `
         <article class="portal-order-card" id="addr-card-{{ address.id }}" style="margin-bottom:0; display:flex; flex-direction:column; justify-content:space-between;">
           <div>
@@ -5905,7 +6209,7 @@ function renderAddressesPanel(config: any, pathPrefix: string, appSettings: any 
                 {{ address.name | default: "Shipping Address" | escape }}
               </span>
               {% if is_default_addr %}
-                <span class="portal-status-pill fulfilled" style="font-size:11px;">✦ Default</span>
+                <span class="portal-status-pill fulfilled" style="font-size:11px;"><i class="fi fi-rr-sparkles" aria-hidden="true"></i> Default</span>
               {% endif %}
             </div>
 
@@ -5941,20 +6245,20 @@ function renderAddressesPanel(config: any, pathPrefix: string, appSettings: any 
                 {% endif %}
               {% endif %}
               {% if address.phone != blank %}
-                <div style="font-size:13px; color:var(--portal-text-muted); margin-top:6px;">
-                  📞 <span class="portal-phone-display" data-country-code="{{ address.country_code | default: address.country | default: localization.country.iso_code | escape }}" data-currency="{{ shop.currency | escape }}">{{ address.phone | escape }}</span>
+                <div style="font-size:13px; color:var(--portal-text-muted); margin-top:6px; display:inline-flex; align-items:center; gap:5px;">
+                  <i class="fi fi-rr-phone-call" aria-hidden="true"></i> <span class="portal-phone-display" data-country-code="{{ address.country_code | default: address.country | default: localization.country.iso_code | escape }}" data-currency="{{ shop.currency | escape }}">{{ address.phone | escape }}</span>
                 </div>
               {% endif %}
             </div>
           </div>
 
           <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:20px; padding-top:14px; border-top:1px solid var(--portal-border-light);">
-            <button type="button" class="portal-btn-sm portal-btn-edit-addr" data-id="{{ address.id }}" onclick="var f=document.getElementById('addr-edit-form-{{ address.id }}'); if(f){ var isH=f.style.display==='none'||!f.style.display; f.style.setProperty('display',isH?'block':'none','important'); } if(window.toggleEditAddress){ window.toggleEditAddress('{{ address.id }}',event); }">✏️ Edit</button>
+            <button type="button" class="portal-btn-sm portal-btn-edit-addr" data-id="{{ address.id }}" onclick="var f=document.getElementById('addr-edit-form-{{ address.id }}'); if(f){ var isH=f.style.display==='none'||!f.style.display; f.style.setProperty('display',isH?'block':'none','important'); } if(window.toggleEditAddress){ window.toggleEditAddress('{{ address.id }}',event); }"><i class="fi fi-rr-pencil" aria-hidden="true"></i> Edit</button>
             {% unless is_default_addr %}
               <form method="post" action="{{ localized_proxy_path }}?tab=addresses" style="display:inline;">
                 <input type="hidden" name="action_type" value="set_default_address" />
                 <input type="hidden" name="address_id" value="{{ address.id }}" />
-                <button type="submit" class="portal-btn-sm">★ Make Default</button>
+                <button type="submit" class="portal-btn-sm"><i class="fi fi-rr-star" aria-hidden="true"></i> Make Default</button>
               </form>
             {% endunless %}
             <form method="post" action="{{ localized_proxy_path }}?tab=addresses" style="display:inline;" onsubmit="return confirm('Delete this saved location?');">
@@ -6004,7 +6308,9 @@ function renderAddressesPanel(config: any, pathPrefix: string, appSettings: any 
                 </div>
                 <div class="portal-form-group">
                   <label>Country *</label>
-                  <input type="text" name="country" value="{{ address.country | escape }}" required class="portal-input" />
+                  <select name="country" class="portal-input portal-edit-country-select" data-current-country="{{ address.country | escape }}" required>
+                    ${countryOptionsHtml}
+                  </select>
                 </div>
                 <div class="portal-form-group portal-span-2">
                   <label>Phone</label>
@@ -6084,7 +6390,7 @@ function renderAddressesPanel(config: any, pathPrefix: string, appSettings: any 
         <div class="portal-form-group">
           <label>Country *</label>
           <select name="country" id="address_country_new" class="portal-input" required>
-            {{ all_country_option_tags }}
+            ${countryOptionsHtml}
           </select>
         </div>
         <div class="portal-form-group portal-span-2">
@@ -6113,7 +6419,7 @@ function renderAddressesPanel(config: any, pathPrefix: string, appSettings: any 
   <!-- Address Cards Grid -->
   {% if customer.addresses.size == 0 %}
     <div style="text-align:center; padding:56px 24px; background:var(--portal-foreground); border:1px dashed var(--portal-border); border-radius:var(--portal-radius);">
-      <div style="font-size:48px; margin-bottom:12px;">📍</div>
+      <div style="font-size:44px; margin-bottom:12px; color:var(--portal-primary);"><i class="fi fi-rr-marker" aria-hidden="true"></i></div>
       <h3 style="font-family:var(--portal-heading-font); font-size:26px; margin:0 0 8px; font-weight:400;">No Shipping Addresses Saved</h3>
       <p class="portal-pane-subtitle" style="max-width:420px; margin:0 auto 24px;">
         ${addressSub}
@@ -6172,7 +6478,7 @@ function renderVipRewardsPanel(circleTitle: string, circlePageUrl: string) {
       </h2>
     </div>
     <a href="{{ market_prefix }}${escapeHtml(targetUrl)}" target="_blank" rel="noopener" class="portal-button-secondary" style="font-size:14px; padding:7px 14px; text-decoration:none;">
-      Open Full Page ↗
+      Open Full Page <i class="fi fi-rr-arrow-up-right-from-square" aria-hidden="true"></i>
     </a>
   </div>
   <hr class="portal-divider" style="margin-top: 16px; margin-bottom: 0;" />
@@ -6350,15 +6656,72 @@ function renderVipRewardsPanel(circleTitle: string, circlePageUrl: string) {
 </div>`;
 }
 
+type CustomProfileField = {
+  id: string;
+  label: string;
+  type?: string;
+  required?: boolean;
+};
+
+function getActiveCustomFields(appSettings: any = {}): CustomProfileField[] {
+  if (!Array.isArray(appSettings?.customFields)) return [];
+  return appSettings.customFields.filter(
+    (cf: any) =>
+      cf &&
+      typeof cf.id === "string" &&
+      cf.id !== "cf-1" &&
+      cf.id !== "cf-2" &&
+      typeof cf.label === "string" &&
+      cf.label.trim().length > 0,
+  );
+}
+
+function toCustomFieldMetafieldKey(rawId: string): string {
+  const cleaned = String(rawId || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .slice(0, 64);
+  if (cleaned.length >= 3) return cleaned;
+  return `cf_${cleaned}`.padEnd(3, "_");
+}
+
 function renderDetailsPanel(config: any, supportUrl: string, pathPrefix: string, appSettings: any = {}) {
   const showEditProfile = appSettings?.general?.editProfile !== false;
+  const customFields = getActiveCustomFields(appSettings);
+  const customFieldsViewHtml = customFields
+    .map((cf) => {
+      const mfKey = toCustomFieldMetafieldKey(cf.id);
+      const reqMark = cf.required ? " *" : "";
+      return `
+      <div class="portal-field-box">
+        <label>${escapeHtml(cf.label.trim())}${reqMark}</label>
+        <div class="portal-field-val">{{ customer.metafields.amolih_portal['${mfKey}'].value | default: "Not added" | escape }}</div>
+      </div>`;
+    })
+    .join("");
+  const customFieldsEditHtml = customFields
+    .map((cf) => {
+      const mfKey = toCustomFieldMetafieldKey(cf.id);
+      const inputId = `prof_cf_${mfKey}`;
+      const inputName = `custom_field_${mfKey}`;
+      const rawType = String(cf.type || "text").toLowerCase();
+      const inputType = rawType === "number" ? "number" : rawType === "date" ? "date" : "text";
+      const reqAttr = cf.required ? " required" : "";
+      const reqMark = cf.required ? " *" : "";
+      return `
+        <div class="portal-form-group">
+          <label for="${escapeHtml(inputId)}">${escapeHtml(cf.label.trim())}${reqMark}</label>
+          <input type="${inputType}" id="${escapeHtml(inputId)}" name="${escapeHtml(inputName)}" value="{{ customer.metafields.amolih_portal['${mfKey}'].value | escape }}"${reqAttr} class="portal-input" placeholder="${escapeHtml(cf.label.trim())}" />
+        </div>`;
+    })
+    .join("");
   return `<div class="portal-panel">
   <div class="portal-panel-header" style="align-items: center;">
     <div style="display: flex; align-items: center;">
       <h2 class="portal-pane-title" style="margin: 0; line-height: 1.2; position: relative; top: 3px;">Profile Details</h2>
     </div>
     ${showEditProfile ? `<button type="button" class="portal-button-secondary portal-btn-edit-profile" id="portal-toggle-edit-profile" onclick="var pView=document.getElementById('portal-profile-view'); var pEdit=document.getElementById('portal-profile-edit'); if(pView) pView.style.setProperty('display','none','important'); if(pEdit) pEdit.style.setProperty('display','block','important'); this.style.setProperty('display','none','important'); var f=document.getElementById('prof_first_name'); if(f){ try{f.focus();}catch(e){} } if(window.showEditProfile){ window.showEditProfile(event); }" style="margin: 0; display: inline-flex; align-items: center; justify-content: center; line-height: 1; cursor: pointer;">
-      ✏️ Edit Profile
+      <i class="fi fi-rr-pencil" aria-hidden="true"></i> Edit Profile
     </button>` : ""}
   </div>
   <hr class="portal-divider" />
@@ -6381,7 +6744,7 @@ function renderDetailsPanel(config: any, supportUrl: string, pathPrefix: string,
       <div class="portal-field-box portal-span-2">
         <label>Contact Phone</label>
         <div class="portal-field-val portal-phone-display" data-country-code="{{ customer.default_address.country_code | default: customer.default_address.country | default: localization.country.iso_code | escape }}" data-currency="{{ shop.currency | escape }}">{{ customer.phone | default: "Not added" | escape }}</div>
-      </div>
+      </div>${customFieldsViewHtml}
     </div>
   </div>
 
@@ -6412,7 +6775,7 @@ function renderDetailsPanel(config: any, supportUrl: string, pathPrefix: string,
             <input type="tel" id="prof_phone" name="phone" value="{{ customer.phone | escape }}" placeholder="Phone number" class="portal-input portal-phone-input" autocomplete="tel-national" />
           </div>
           <small class="portal-help-text">Country dial code is automatically included for courier & shipment tracking updates.</small>
-        </div>
+        </div>${customFieldsEditHtml}
       </div>
       <div class="portal-form-actions">
         <button type="submit" class="portal-button">Save Changes</button>
