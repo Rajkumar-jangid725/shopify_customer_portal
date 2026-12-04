@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Card, Text, ButtonGroup, Button } from "@shopify/polaris";
 import type { MenuItemData } from "../services/portal.server";
+import { FlaticonIcon } from "./FlaticonIcon";
 import {
   buildPortalCssVariables,
+  getAllowedCountries,
   resolvePortalThemeTokens,
   scopePortalCustomCss,
   type DetectedThemePalette,
@@ -11,7 +13,7 @@ import {
 export interface LiveStorefrontPreviewProps {
   settings: any;
   customCss: string;
-  fontFamily: string;
+  fontFamily?: string;
   menuItems: MenuItemData[];
   config: any;
   shopDetails?: any;
@@ -45,6 +47,8 @@ export function LiveStorefrontPreview({
   const [isAddingAddress, setIsAddingAddress] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(true);
   const slideTrackRef = useRef<HTMLDivElement | null>(null);
+  const heroBannerRef = useRef<HTMLDivElement | null>(null);
+  const heroWatermarkRef = useRef<HTMLSpanElement | null>(null);
   const isDraggingRef = useRef(false);
   const dragStartXRef = useRef(0);
   const dragScrollLeftRef = useRef(0);
@@ -68,6 +72,43 @@ export function LiveStorefrontPreview({
   const city = shopDetails?.city || "New York";
   const country = shopDetails?.country || "United States";
   const storeName = shopDetails?.name || config?.portalTitle || "Customer Account Portal";
+  const watermarkLetterSpacing =
+    storeName.length > 18 ? "0.06em" : storeName.length > 12 ? "0.12em" : "0.18em";
+  const initialWatermarkSize = previewDevice === "mobile"
+    ? Math.max(16, Math.min(34, Math.floor(260 / Math.max(1, storeName.length * 0.65))))
+    : Math.max(22, Math.min(58, Math.floor(560 / Math.max(1, storeName.length * 0.68))));
+
+  useEffect(() => {
+    const hero = heroBannerRef.current;
+    const wm = heroWatermarkRef.current;
+    if (!hero || !wm) return;
+
+    const fitWatermark = () => {
+      const maxSize = previewDevice === "mobile" ? 34 : 58;
+      const minSize = 14;
+      const availWidth = Math.max(120, hero.clientWidth - 36);
+      wm.style.letterSpacing = watermarkLetterSpacing;
+      wm.style.fontSize = `${maxSize}px`;
+      const measured = wm.scrollWidth;
+      if (measured > availWidth && measured > 0) {
+        const scaled = Math.max(minSize, Math.floor((maxSize * availWidth) / measured));
+        wm.style.fontSize = `${scaled}px`;
+      }
+    };
+
+    fitWatermark();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(fitWatermark);
+      ro.observe(hero);
+    }
+    if (typeof document !== "undefined" && (document as any).fonts?.ready) {
+      (document as any).fonts.ready.then(fitWatermark).catch(() => {});
+    }
+    return () => {
+      if (ro) ro.disconnect();
+    };
+  }, [storeName, previewDevice, fontFamily, settings?.colorTypography?.headingFontFamily, watermarkLetterSpacing]);
 
   const normalizedCircleSlug = (config?.circlePageUrl || "vip-rewards")
     .trim()
@@ -83,7 +124,6 @@ export function LiveStorefrontPreview({
     return (
       t === "vip-rewards" ||
       t === "circle" ||
-      t === "for-you" ||
       t === "portal-circle-progress-bar" ||
       t === normalizedCircleSlug ||
       t.includes("circle") ||
@@ -91,7 +131,16 @@ export function LiveStorefrontPreview({
     );
   };
 
-  const tokens = resolvePortalThemeTokens(config, settings, fontFamily, themePalette);
+  const headingFontChoice = settings?.colorTypography?.headingFontFamily;
+  const contentFontChoice = settings?.colorTypography?.contentFontFamily;
+  const tokens = resolvePortalThemeTokens(
+    config,
+    settings,
+    headingFontChoice || contentFontChoice
+      ? { headingFontFamily: headingFontChoice, contentFontFamily: contentFontChoice }
+      : fontFamily,
+    themePalette,
+  );
   const scopedCustomCss = scopePortalCustomCss(customCss, "preview");
 
   // Dynamically load the selected Google Font in the admin preview so typography matches the storefront 1:1
@@ -254,6 +303,13 @@ export function LiveStorefrontPreview({
                   line-height: 1.55;
                 }
                 .portal-pv-scope * { box-sizing: border-box; }
+                .portal-pv-scope input,
+                .portal-pv-scope button,
+                .portal-pv-scope select,
+                .portal-pv-scope textarea,
+                .portal-pv-scope label {
+                  font-family: var(--portal-font-family);
+                }
                 .portal-pv-scope h1,
                 .portal-pv-scope h2,
                 .portal-pv-scope h3,
@@ -277,17 +333,25 @@ export function LiveStorefrontPreview({
                 }
                 .portal-pv-hero-watermark {
                   position: absolute;
-                  right: 16px;
-                  bottom: -14px;
+                  left: 18px;
+                  right: 18px;
+                  bottom: 4px;
+                  display: flex;
+                  justify-content: flex-end;
+                  align-items: flex-end;
+                  overflow: hidden;
+                  pointer-events: none;
+                  user-select: none;
+                  line-height: 0.95;
+                }
+                .portal-pv-hero-watermark-text {
+                  display: inline-block;
                   font-family: var(--portal-heading-font);
-                  font-size: 62px;
                   font-weight: 700;
                   color: var(--portal-foreground-text);
                   opacity: 0.05;
-                  letter-spacing: 0.22em;
-                  pointer-events: none;
-                  user-select: none;
                   white-space: nowrap;
+                  line-height: 0.95;
                 }
                 .portal-pv-hero-title {
                   font-family: var(--portal-heading-font);
@@ -530,7 +594,7 @@ export function LiveStorefrontPreview({
                   padding: 0.65rem 0.75rem;
                   border-top: 1px solid var(--portal-nav-border);
                   font-size: 0.78rem;
-                  color: #94A3B8;
+                  color: var(--portal-text-muted);
                   display: flex;
                   align-items: center;
                   gap: 6px;
@@ -823,7 +887,10 @@ export function LiveStorefrontPreview({
                   fontWeight: 600,
                 }}
               >
-                <span>📱 Mobile View</span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                  <FlaticonIcon name="fi-rr-mobile-notch" size={13} />
+                  <span>Mobile View</span>
+                </span>
                 <span style={{ color: "var(--portal-primary)" }}>
                   {mobileStyle === "toggle"
                     ? "Toggle (Accordion Dropdown)"
@@ -834,6 +901,7 @@ export function LiveStorefrontPreview({
 
             {/* Live Hero Customer Banner (Matches Storefront Hero 1:1) */}
             <div
+              ref={heroBannerRef}
               className="portal-pv-hero portal-hero-banner"
               style={
                 previewDevice === "mobile"
@@ -841,9 +909,18 @@ export function LiveStorefrontPreview({
                   : undefined
               }
             >
-              <span className="portal-pv-hero-watermark" aria-hidden="true">
-                {storeName}
-              </span>
+              <div className="portal-pv-hero-watermark" aria-hidden="true">
+                <span
+                  ref={heroWatermarkRef}
+                  className="portal-pv-hero-watermark-text"
+                  style={{
+                    fontSize: `${initialWatermarkSize}px`,
+                    letterSpacing: watermarkLetterSpacing,
+                  }}
+                >
+                  {storeName}
+                </span>
+              </div>
               <div>
                 <h1
                   className="portal-pv-hero-title portal-hero-title"
@@ -904,7 +981,7 @@ export function LiveStorefrontPreview({
                           }}
                         >
                           <span className="portal-pv-nav-label portal-menu-label">
-                            <span style={{ fontSize: "1rem" }}>{item.icon || "✦"}</span>
+                            <FlaticonIcon name={item.icon} fallback="fi-rr-sparkles" size={15} />
                             <span>{item.label}</span>
                           </span>
                           {badgeTxt && (
@@ -918,7 +995,7 @@ export function LiveStorefrontPreview({
                   </nav>
 
                   <div className="portal-pv-sidebar-logout portal-sidebar-logout">
-                    <span>🚪</span> <span>Sign out of account</span>
+                    <FlaticonIcon name="fi-rr-sign-out-alt" size={14} /> <span>Sign out of account</span>
                   </div>
                 </aside>
               ) : mobileStyle === "toggle" ? (
@@ -931,17 +1008,17 @@ export function LiveStorefrontPreview({
                     aria-expanded={isMobileMenuOpen}
                   >
                     <span className="portal-pv-nav-label portal-menu-label">
-                      <span style={{ fontSize: "1rem" }}>{activeMenuItem?.icon || "☰"}</span>
+                      <FlaticonIcon name={activeMenuItem?.icon} fallback="fi-rr-menu-burger" size={15} />
                       <span>{activeMenuItem?.label || "Account Menu"}</span>
                     </span>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                      <span style={{ fontSize: "0.68rem", fontWeight: 500, color: "#64748B" }}>
+                      <span style={{ fontSize: "0.68rem", fontWeight: 500, color: "var(--portal-text-muted)" }}>
                         {isMobileMenuOpen ? "Hide Menu" : "Menu"}
                       </span>
                       <span
                         className={`portal-pv-mobile-toggle-chevron portal-mobile-toggle-chevron ${isMobileMenuOpen ? "is-open" : ""}`}
                       >
-                        ▾
+                        <FlaticonIcon name="fi-rr-angle-small-down" size={14} />
                       </span>
                     </span>
                   </button>
@@ -970,7 +1047,7 @@ export function LiveStorefrontPreview({
                             }}
                           >
                             <span className="portal-pv-nav-label portal-menu-label">
-                              <span style={{ fontSize: "0.95rem" }}>{item.icon || "✦"}</span>
+                              <FlaticonIcon name={item.icon} fallback="fi-rr-sparkles" size={14} />
                               <span>{item.label}</span>
                             </span>
                             {item.badgeText && (
@@ -986,7 +1063,7 @@ export function LiveStorefrontPreview({
                         className="portal-pv-sidebar-logout portal-sidebar-logout"
                         style={{ marginTop: "0.25rem", padding: "0.5rem 0.75rem" }}
                       >
-                        <span>🚪</span> <span>Sign out of account</span>
+                        <FlaticonIcon name="fi-rr-sign-out-alt" size={14} /> <span>Sign out of account</span>
                       </div>
                     </nav>
                   )}
@@ -1001,7 +1078,7 @@ export function LiveStorefrontPreview({
                     aria-label="Scroll menu left"
                     title="Scroll left"
                   >
-                    ‹
+                    <FlaticonIcon name="fi-rr-angle-small-left" size={15} />
                   </button>
                   <div
                     ref={slideTrackRef}
@@ -1054,7 +1131,7 @@ export function LiveStorefrontPreview({
                             } catch (err) {}
                           }}
                         >
-                          <span>{item.icon || "✦"}</span>
+                          <FlaticonIcon name={item.icon} fallback="fi-rr-sparkles" size={14} />
                           <span>{item.label}</span>
                           {item.badgeText && (
                             <span className="portal-pv-badge portal-badge">{item.badgeText}</span>
@@ -1070,7 +1147,7 @@ export function LiveStorefrontPreview({
                     aria-label="Scroll menu right"
                     title="Scroll right"
                   >
-                    ›
+                    <FlaticonIcon name="fi-rr-angle-small-right" size={15} />
                   </button>
                 </div>
               )}
@@ -1093,7 +1170,7 @@ export function LiveStorefrontPreview({
                             <p className="portal-pv-pane-subtitle portal-pane-subtitle">1 order recorded in your account.</p>
                           </div>
                           <button type="button" className="portal-pv-btn-secondary portal-button-secondary" style={{ fontSize: "0.74rem" }}>
-                            Explore Collection ↗
+                            Explore Collection <FlaticonIcon name="fi-rr-arrow-up-right-from-square" size={12} />
                           </button>
                         </div>
                         <hr className="portal-pv-divider portal-divider" />
@@ -1171,8 +1248,8 @@ export function LiveStorefrontPreview({
                           {/* Line Item */}
                           <div style={{ padding: "0.65rem 0", borderTop: "1px dashed var(--portal-border)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                              <div style={{ width: 38, height: 38, borderRadius: "var(--portal-radius-sm)", background: "var(--portal-card-bg)", border: "1px solid var(--portal-border)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>
-                                💎
+                              <div style={{ width: 38, height: 38, borderRadius: "var(--portal-radius-sm)", background: "var(--portal-card-bg)", border: "1px solid var(--portal-border)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--portal-primary)" }}>
+                                <FlaticonIcon name="fi-rr-gem" size={18} />
                               </div>
                               <div>
                                 <div style={{ fontWeight: 600, fontSize: "0.84rem", color: "var(--portal-foreground-text)" }}>
@@ -1196,12 +1273,12 @@ export function LiveStorefrontPreview({
                                   style={{ fontSize: "0.74rem", padding: "0.35rem 0.75rem" }}
                                   onClick={() => setShowInvoiceDetail(true)}
                                 >
-                                  📄 View Invoice & Receipt
+                                  <FlaticonIcon name="fi-rr-document" size={13} /> View Invoice & Receipt
                                 </button>
                               )}
                               {settings.general?.quickReorder && (
                                 <button type="button" className="portal-pv-btn-secondary portal-button-secondary" style={{ fontSize: "0.74rem", padding: "0.35rem 0.75rem" }}>
-                                  ⚡ Quick Reorder
+                                  <FlaticonIcon name="fi-rr-bolt" size={13} /> Quick Reorder
                                 </button>
                               )}
                               <button
@@ -1213,22 +1290,23 @@ export function LiveStorefrontPreview({
                                   setShowTrackingDetail(true);
                                 }}
                               >
-                                🚚 Track Courier
+                                <FlaticonIcon name="fi-rr-truck-side" size={13} /> Track Courier
                               </button>
                               {settings.general?.cancelOrder && (
                                 <button type="button" className="portal-pv-btn-secondary portal-button-secondary" style={{ fontSize: "0.74rem", padding: "0.35rem 0.75rem", color: "#DC2626" }}>
-                                  ✕ Cancel Order
+                                  <FlaticonIcon name="fi-rr-cross-small" size={14} /> Cancel Order
                                 </button>
                               )}
                             </div>
-                            <div style={{ fontSize: "0.72rem", color: "#64748B" }}>
+                            <div style={{ fontSize: "0.72rem", color: "var(--portal-text-muted)" }}>
                               Shipping to: {city}, {country}
                             </div>
                           </div>
                         </article>
 
-                        <div style={{ textAlign: "center", marginTop: "1rem", color: "#64748B", fontSize: "0.75rem" }}>
-                          Showing 1 of {settings.general?.ordersPerPage || 4} orders &bull; Load more ↓
+                        <div style={{ textAlign: "center", marginTop: "1rem", color: "var(--portal-text-muted)", fontSize: "0.75rem", display: "flex", alignItems: "center", justifyContent: "center", gap: "4px" }}>
+                          <span>Showing 1 of {settings.general?.ordersPerPage || 4} orders &bull; Load more</span>
+                          <FlaticonIcon name="fi-rr-arrow-small-down" size={14} />
                         </div>
                       </>
                     ) : showTrackingDetail ? (
@@ -1241,7 +1319,7 @@ export function LiveStorefrontPreview({
                             onClick={() => setShowTrackingDetail(false)}
                             style={{ fontSize: "0.75rem" }}
                           >
-                            ← Back to Orders
+                            <FlaticonIcon name="fi-rr-arrow-small-left" size={15} /> Back to Orders
                           </button>
                           <button
                             type="button"
@@ -1252,15 +1330,15 @@ export function LiveStorefrontPreview({
                               setShowInvoiceDetail(true);
                             }}
                           >
-                            📄 View Invoice
+                            <FlaticonIcon name="fi-rr-document" size={13} /> View Invoice
                           </button>
                         </div>
 
                         {/* Shopify-Style Header Card */}
                         <div style={{ border: `1px solid ${borderColor}`, borderRadius: 10, padding: "12px 14px", backgroundColor: "#FFFFFF", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                            <div style={{ width: 34, height: 34, borderRadius: "50%", background: "rgba(53,94,89,0.1)", border: `2px solid ${activeColor}`, color: activeColor, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: "0.85rem" }}>
-                              🚚
+                            <div style={{ width: 34, height: 34, borderRadius: "50%", background: "rgba(53,94,89,0.1)", border: `2px solid ${activeColor}`, color: activeColor, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: "0.95rem" }}>
+                              <FlaticonIcon name="fi-rr-truck-side" size={16} />
                             </div>
                             <div>
                               <div style={{ fontSize: "0.68rem", color: "#64748B" }}>Confirmation #1000 &bull; Placed Nov 25, 2026</div>
@@ -1290,7 +1368,7 @@ export function LiveStorefrontPreview({
                                   fontSize: "0.68rem", fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center",
                                   boxShadow: st.state === "current" ? "0 0 0 4px rgba(53,94,89,0.18)" : "none"
                                 }}>
-                                  {st.state === "done" ? "✓" : idx + 1}
+                                  {st.state === "done" ? <FlaticonIcon name="fi-rr-check" size={11} /> : idx + 1}
                                 </div>
                                 <div style={{ fontSize: "0.68rem", fontWeight: 600, marginTop: 4, color: st.state === "pending" ? "#64748B" : textColor }}>{st.label}</div>
                                 {st.date && <div style={{ fontSize: "0.62rem", color: "#64748B" }}>{st.date}</div>}
@@ -1302,7 +1380,9 @@ export function LiveStorefrontPreview({
                         {/* Courier & Scan Timeline Card */}
                         <div style={{ border: `1px solid ${borderColor}`, borderRadius: 10, padding: "14px", backgroundColor: "#FFFFFF", marginBottom: 12 }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
-                            <div style={{ fontWeight: 600, fontSize: "0.82rem" }}>🚚 Express Air Courier</div>
+                            <div style={{ fontWeight: 600, fontSize: "0.82rem", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                              <FlaticonIcon name="fi-rr-truck-side" size={14} /> Express Air Courier
+                            </div>
                             <div style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#FAF7F2", border: `1px solid ${borderColor}`, borderRadius: 6, padding: "3px 8px", fontSize: "0.72rem", fontFamily: "monospace" }}>
                               <span>TRK-884920145</span>
                               <button
@@ -1313,7 +1393,11 @@ export function LiveStorefrontPreview({
                                 }}
                                 style={{ border: "none", background: "transparent", color: activeColor, fontWeight: 700, cursor: "pointer", fontSize: "0.68rem", padding: 0 }}
                               >
-                                {copiedTracking ? "✓ Copied" : "Copy"}
+                                {copiedTracking ? (
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                                    <FlaticonIcon name="fi-rr-check" size={10} /> Copied
+                                  </span>
+                                ) : "Copy"}
                               </button>
                             </div>
                           </div>
@@ -1346,7 +1430,7 @@ export function LiveStorefrontPreview({
                         </div>
                       </div>
                     ) : (
-                      /* Live Invoice Detail View */
+                      /* Live Invoice Detail View (Exact Shopify Default Invoice Template) */
                       <div>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.85rem", flexWrap: "wrap", gap: "6px" }}>
                           <button
@@ -1355,7 +1439,7 @@ export function LiveStorefrontPreview({
                             onClick={() => setShowInvoiceDetail(false)}
                             style={{ fontSize: "0.75rem" }}
                           >
-                            ← Back to Orders
+                            <FlaticonIcon name="fi-rr-arrow-small-left" size={15} /> Back to Orders
                           </button>
                           <div style={{ display: "flex", gap: "6px" }}>
                             <button
@@ -1367,7 +1451,7 @@ export function LiveStorefrontPreview({
                                 setShowTrackingDetail(true);
                               }}
                             >
-                              🚚 Track Courier
+                              <FlaticonIcon name="fi-rr-truck-side" size={13} /> Track Courier
                             </button>
                             <button
                               type="button"
@@ -1377,43 +1461,143 @@ export function LiveStorefrontPreview({
                                 try { window.print(); } catch(e) {}
                               }}
                             >
-                              🖨️ Download / Print Invoice
+                              <FlaticonIcon name="fi-rr-print" size={13} /> Download / Print Invoice
                             </button>
                           </div>
                         </div>
-                        <div style={{ border: "1px solid #E8E3DD", borderRadius: 8, padding: 16, backgroundColor: "#FFFFFF" }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9", paddingBottom: 10 }}>
-                            <div>
-                              <div style={{ fontWeight: 700, fontSize: "1rem" }}>TAX INVOICE</div>
-                              <div style={{ fontSize: "0.75rem", color: "#64748B" }}>Invoice #INV-1000 &bull; Placed Today</div>
+
+                        <div
+                          style={{
+                            border: "1px solid #E1E3E5",
+                            borderRadius: 4,
+                            padding: previewDevice === "mobile" ? "16px 14px" : "24px 26px",
+                            backgroundColor: "#FFFFFF",
+                            color: "#222222",
+                            fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+                            fontSize: "0.78rem",
+                            lineHeight: 1.5,
+                            boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+                          }}
+                        >
+                          {/* Header */}
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                            <div style={{ fontSize: "1.35rem", fontWeight: 700, color: "#111111", lineHeight: 1.2 }}>
+                              Invoice
                             </div>
-                            <div style={{ textAlign: "right", fontSize: "0.75rem" }}>
-                              <strong>{storeName}</strong><br />Verified Merchant &bull; Global Fulfillment
+                            <div style={{ textAlign: previewDevice === "mobile" ? "left" : "right", fontSize: "0.75rem", color: "#222222" }}>
+                              <strong style={{ color: "#111111" }}>Order #1000</strong><br />
+                              November 25, 2026
                             </div>
                           </div>
-                          <div style={{ margin: "14px 0", fontSize: "0.8rem", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+
+                          {/* From / Bill to / Ship to */}
+                          <div
+                            style={{
+                              display: "grid",
+                              gridTemplateColumns: previewDevice === "mobile" ? "1fr" : "repeat(3, minmax(0, 1fr))",
+                              gap: 12,
+                              marginTop: 16,
+                              fontSize: "0.73rem",
+                              color: "#222222",
+                            }}
+                          >
                             <div>
-                              <span style={{ fontSize: "0.7rem", color: "#64748B", textTransform: "uppercase" }}>Billed & Shipped To:</span><br />
-                              <strong>Sarah Jenkins</strong><br />123 Market Street, Suite 400<br />{city}, {country}
+                              <strong style={{ display: "block", color: "#111111", marginBottom: 3 }}>From</strong>
+                              {storeName}<br />
+                              {city}, {country}<br />
+                              support@{storeName.toLowerCase().replace(/[^a-z0-9]/g, "") || "store"}.com
                             </div>
-                            <div style={{ textAlign: "right" }}>
-                              <span style={{ fontSize: "0.7rem", color: "#64748B", textTransform: "uppercase" }}>Payment Status:</span><br />
-                              <span className="portal-pv-status-pill paid">● Paid via Shopify Payments</span>
+                            <div>
+                              <strong style={{ display: "block", color: "#111111", marginBottom: 3 }}>Bill to</strong>
+                              Sarah Jenkins<br />
+                              123 Market Street, Suite 400<br />
+                              {city}, {country}
+                            </div>
+                            <div>
+                              <strong style={{ display: "block", color: "#111111", marginBottom: 3 }}>Ship to</strong>
+                              Sarah Jenkins<br />
+                              123 Market Street, Suite 400<br />
+                              {city}, {country}
                             </div>
                           </div>
-                          <div style={{ borderTop: "1px solid #E8E3DD", paddingTop: 10, fontSize: "0.8rem" }}>
-                            <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}>
-                              <span>Signature Collection Item &times; 1</span>
-                              <span>{sym}618.60</span>
+
+                          <hr style={{ border: 0, borderTop: "1px solid #E5E5E5", margin: "16px 0" }} />
+
+                          <div style={{ fontSize: "0.9rem", fontWeight: 600, color: "#111111", marginBottom: 8 }}>
+                            Order Details
+                          </div>
+
+                          {/* Shopify table-tabular */}
+                          <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 16, fontSize: "0.75rem" }}>
+                            <thead>
+                              <tr style={{ borderBottom: "1.5px solid #222222" }}>
+                                <th style={{ textAlign: "left", padding: "6px 8px 6px 0", fontWeight: 600, color: "#111111", width: "18%" }}>Quantity</th>
+                                <th style={{ textAlign: "left", padding: "6px 8px 6px 0", fontWeight: 600, color: "#111111", width: "54%" }}>Item</th>
+                                <th style={{ textAlign: "right", padding: "6px 0", fontWeight: 600, color: "#111111", width: "28%" }}>Price</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr style={{ borderBottom: "1px solid #E5E5E5" }}>
+                                <td style={{ padding: "8px 8px 8px 0", verticalAlign: "top" }}>1</td>
+                                <td style={{ padding: "8px 8px 8px 0", verticalAlign: "top" }}>
+                                  <div style={{ fontWeight: 500, color: "#111111" }}>Signature Collection Item</div>
+                                  <div style={{ fontSize: "0.68rem", color: "#666666" }}>Standard Variant</div>
+                                  <div style={{ fontSize: "0.68rem", color: "#666666" }}>SKU: SIG-1000</div>
+                                </td>
+                                <td style={{ padding: "8px 0", textAlign: "right", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                                  {sym}618.60
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+
+                          {/* Bottom Summary Columns */}
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: previewDevice === "mobile" ? "column" : "row",
+                              justifyContent: "space-between",
+                              alignItems: "flex-start",
+                              gap: 14,
+                            }}
+                          >
+                            <div style={{ flex: 1, fontSize: "0.73rem", color: "#333333" }}>
+                              <div style={{ fontWeight: 600, color: "#111111", marginBottom: 3 }}>Payment Details</div>
+                              Payment status: Paid<br />
+                              Payment method: Shopify Payments<br />
+                              Shipping method: Standard Shipping
                             </div>
-                            <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", color: "#64748B" }}>
-                              <span>Estimated Taxes</span>
-                              <span>{sym}111.35</span>
+                            <div style={{ width: previewDevice === "mobile" ? "100%" : "48%", maxWidth: 240 }}>
+                              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.74rem" }}>
+                                <tbody>
+                                  <tr>
+                                    <td style={{ padding: "2px 8px 2px 0", color: "#444444" }}>Subtotal:</td>
+                                    <td style={{ padding: "2px 0", textAlign: "right", color: "#111111" }}>{sym}618.60</td>
+                                  </tr>
+                                  <tr>
+                                    <td style={{ padding: "2px 8px 2px 0", color: "#444444" }}>Shipping (Standard):</td>
+                                    <td style={{ padding: "2px 0", textAlign: "right", color: "#111111" }}>{sym}0.00</td>
+                                  </tr>
+                                  <tr>
+                                    <td style={{ padding: "2px 8px 2px 0", color: "#444444" }}>Tax (18%):</td>
+                                    <td style={{ padding: "2px 0", textAlign: "right", color: "#111111" }}>{sym}111.35</td>
+                                  </tr>
+                                  <tr>
+                                    <td style={{ padding: "7px 8px 3px 0", borderTop: "1.5px solid #222222", fontWeight: 700, fontSize: "0.82rem", color: "#111111" }}>Total:</td>
+                                    <td style={{ padding: "7px 0 3px 0", borderTop: "1.5px solid #222222", textAlign: "right", fontWeight: 700, fontSize: "0.82rem", color: "#111111" }}>{sym}729.95</td>
+                                  </tr>
+                                  <tr>
+                                    <td style={{ padding: "2px 8px 2px 0", color: "#444444" }}>Total paid:</td>
+                                    <td style={{ padding: "2px 0", textAlign: "right", color: "#111111" }}>{sym}729.95</td>
+                                  </tr>
+                                </tbody>
+                              </table>
                             </div>
-                            <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid #E8E3DD", paddingTop: 8, marginTop: 8, fontWeight: 700, fontSize: "0.95rem" }}>
-                              <span>Total Paid</span>
-                              <span style={{ color: "var(--portal-primary)" }}>{sym}729.95</span>
-                            </div>
+                          </div>
+
+                          {/* Footer */}
+                          <div style={{ borderTop: "1px solid #E5E5E5", marginTop: 18, paddingTop: 10, textAlign: "center", fontSize: "0.7rem", color: "#666666" }}>
+                            If you have any questions, please send an email to <u style={{ color: "#222222" }}>support@{storeName.toLowerCase().replace(/[^a-z0-9]/g, "") || "store"}.com</u>
                           </div>
                         </div>
                       </div>
@@ -1437,7 +1621,15 @@ export function LiveStorefrontPreview({
                           style={{ fontSize: "0.78rem" }}
                           onClick={() => setIsEditingProfile(!isEditingProfile)}
                         >
-                          {isEditingProfile ? "✕ Cancel" : "✏️ Edit Profile"}
+                          {isEditingProfile ? (
+                            <>
+                              <FlaticonIcon name="fi-rr-cross-small" size={14} /> Cancel
+                            </>
+                          ) : (
+                            <>
+                              <FlaticonIcon name="fi-rr-pencil" size={13} /> Edit Profile
+                            </>
+                          )}
                         </button>
                       )}
                     </div>
@@ -1537,7 +1729,11 @@ export function LiveStorefrontPreview({
                         style={{ fontSize: "0.74rem" }}
                         onClick={() => setIsAddingAddress(!isAddingAddress)}
                       >
-                        {isAddingAddress ? "✕ Close Form" : "+ Add New Address"}
+                        {isAddingAddress ? (
+                          <>
+                            <FlaticonIcon name="fi-rr-cross-small" size={14} /> Close Form
+                          </>
+                        ) : "+ Add New Address"}
                       </button>
                     </div>
                     <hr className="portal-pv-divider portal-divider" />
@@ -1546,7 +1742,9 @@ export function LiveStorefrontPreview({
                     <div className="portal-order-card" style={{ border: "1px solid var(--portal-border)", background: "var(--portal-foreground)", color: "var(--portal-foreground-text)", borderRadius: "var(--portal-radius)", padding: 14, marginBottom: 14 }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                         <span style={{ fontWeight: 600, fontSize: "0.92rem", color: "var(--portal-heading)" }}>Sarah Jenkins</span>
-                        <span className="portal-pv-status-pill portal-status-pill paid" style={{ fontSize: "0.68rem" }}>✦ Default</span>
+                        <span className="portal-pv-status-pill portal-status-pill paid" style={{ fontSize: "0.68rem" }}>
+                          <FlaticonIcon name="fi-rr-sparkles" size={11} /> Default
+                        </span>
                       </div>
                       <div style={{ fontSize: "0.8rem", color: "var(--portal-text)", opacity: 0.85, lineHeight: 1.5 }}>
                         123 Market Street, Suite 400<br />
@@ -1560,9 +1758,11 @@ export function LiveStorefrontPreview({
                           style={{ fontSize: "0.7rem", padding: "0.25rem 0.65rem" }}
                           onClick={() => setIsAddingAddress(true)}
                         >
-                          ✏️ Edit
+                          <FlaticonIcon name="fi-rr-pencil" size={12} /> Edit
                         </button>
-                        <button type="button" className="portal-pv-btn-secondary portal-button-secondary" style={{ fontSize: "0.7rem", padding: "0.25rem 0.65rem", color: "#DC2626" }}>🗑️ Delete</button>
+                        <button type="button" className="portal-pv-btn-secondary portal-button-secondary" style={{ fontSize: "0.7rem", padding: "0.25rem 0.65rem", color: "#DC2626" }}>
+                          <FlaticonIcon name="fi-rr-trash" size={12} /> Delete
+                        </button>
                       </div>
                     </div>
 
@@ -1584,8 +1784,8 @@ export function LiveStorefrontPreview({
                         )}
                       </div>
                       {settings.address?.addressSuggestions && (
-                        <div style={{ fontSize: "0.72rem", color: "#065F46", background: "#ECFDF5", padding: "3px 8px", borderRadius: 4, marginBottom: 10, display: "inline-block" }}>
-                          ✨ Google Address Auto-suggestions Active
+                        <div style={{ fontSize: "0.72rem", color: "#065F46", background: "#ECFDF5", padding: "3px 8px", borderRadius: 4, marginBottom: 10, display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                          <FlaticonIcon name="fi-rr-sparkles" size={12} /> Google Address Auto-suggestions Active
                         </div>
                       )}
                       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
@@ -1597,7 +1797,6 @@ export function LiveStorefrontPreview({
                           { key: "apartment", label: "Apartment" },
                           { key: "city", label: "City" },
                           { key: "zip", label: "Zip" },
-                          { key: "phone", label: "Phone" },
                         ].map((f) => {
                           const isReq = (settings.address?.fields as any)?.[f.key];
                           return (
@@ -1621,6 +1820,68 @@ export function LiveStorefrontPreview({
                             </div>
                           );
                         })}
+                        {(() => {
+                          const allowedList = getAllowedCountries(settings);
+                          return (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", minHeight: "16px" }}>
+                                <label className="portal-pv-form-label" style={{ marginBottom: 0 }}>Country</label>
+                                <span style={{ fontSize: "0.65rem", lineHeight: 1.35, color: "#EF4444" }}>
+                                  Required *
+                                </span>
+                              </div>
+                              <select
+                                className="portal-pv-input portal-input"
+                                defaultValue={allowedList.length === 1 ? allowedList[0] : ""}
+                                style={{
+                                  padding: "0 10px",
+                                  fontSize: "12px",
+                                }}
+                              >
+                                {allowedList.length > 0 ? (
+                                  <>
+                                    {allowedList.length > 1 && <option value="">Select a country</option>}
+                                    {allowedList.map((c) => (
+                                      <option key={c} value={c}>
+                                        {c}
+                                      </option>
+                                    ))}
+                                  </>
+                                ) : (
+                                  <>
+                                    <option value="">All countries allowed</option>
+                                    <option value="United States">United States</option>
+                                    <option value="India">India</option>
+                                    <option value="United Kingdom">United Kingdom</option>
+                                  </>
+                                )}
+                              </select>
+                            </div>
+                          );
+                        })()}
+                        {(() => {
+                          const isReq = (settings.address?.fields as any)?.phone;
+                          return (
+                            <div style={{ gridColumn: "span 2", display: "flex", flexDirection: "column", gap: 4 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", minHeight: "16px" }}>
+                                <label className="portal-pv-form-label" style={{ marginBottom: 0 }}>Phone</label>
+                                <span style={{ fontSize: "0.65rem", lineHeight: 1.35, color: isReq ? "#EF4444" : "#94A3B8" }}>
+                                  {isReq ? "Required *" : "Optional"}
+                                </span>
+                              </div>
+                              <input
+                                type="text"
+                                placeholder="Enter phone"
+                                disabled
+                                className="portal-pv-input portal-input"
+                                style={{
+                                  padding: "0 10px",
+                                  fontSize: "12px",
+                                }}
+                              />
+                            </div>
+                          );
+                        })()}
                       </div>
                       <div style={{ marginTop: 12 }}>
                         <button type="button" className="portal-pv-btn-primary portal-button" style={{ width: "100%", justifyContent: "center" }}>
@@ -1644,7 +1905,7 @@ export function LiveStorefrontPreview({
                         <p className="portal-pv-pane-subtitle portal-pane-subtitle">Sample custom page preview</p>
                       </div>
                       <button type="button" className="portal-pv-btn-secondary portal-button-secondary" style={{ fontSize: "0.74rem" }}>
-                        Open Full Page ↗
+                        Open Full Page <FlaticonIcon name="fi-rr-arrow-up-right-from-square" size={12} />
                       </button>
                     </div>
                     <hr className="portal-pv-divider portal-divider" />
@@ -1659,7 +1920,9 @@ export function LiveStorefrontPreview({
                         border: "1px dashed var(--portal-border)",
                       }}
                     >
-                      <div style={{ fontSize: "2rem", marginBottom: 8 }}>📄</div>
+                      <div style={{ fontSize: "2rem", marginBottom: 8, color: "var(--portal-primary)" }}>
+                        <FlaticonIcon name="fi-rr-document" size={30} />
+                      </div>
                       <div style={{ fontSize: "0.95rem", fontWeight: 600, color: "var(--portal-foreground-text)" }}>
                         Custom Page Content
                       </div>
@@ -1690,13 +1953,15 @@ export function LiveStorefrontPreview({
                     <hr className="portal-pv-divider portal-divider" />
 
                     <div style={{ textAlign: "center", padding: "2rem 1rem", background: "var(--portal-foreground)", borderRadius: "var(--portal-radius)", border: "1px dashed var(--portal-border)" }}>
-                      <div style={{ fontSize: "2.25rem", marginBottom: 6 }}>💬</div>
+                      <div style={{ fontSize: "2.25rem", marginBottom: 6, color: "var(--portal-primary)" }}>
+                        <FlaticonIcon name="fi-rr-comment-alt" size={32} />
+                      </div>
                       <h3 style={{ fontSize: "1.1rem", margin: "0 0 6px", fontWeight: 600, color: "var(--portal-heading)" }}>Need assistance with an order?</h3>
                       <p style={{ fontSize: "0.78rem", color: "var(--portal-text)", opacity: 0.85, maxWidth: 340, margin: "0 auto 14px" }}>
                         Customers clicking this link will be directed to your configured support page or external help channel.
                       </p>
                       <button type="button" className="portal-pv-btn-primary portal-button" style={{ padding: "0.55rem 1.15rem", margin: "0 auto" }}>
-                        Open Support Channel ↗
+                        Open Support Channel <FlaticonIcon name="fi-rr-arrow-up-right-from-square" size={12} />
                       </button>
                     </div>
                   </div>
@@ -1713,7 +1978,7 @@ export function LiveStorefrontPreview({
                     padding: "0.45rem",
                   }}
                 >
-                  <span>🚪</span> <span>Sign out of account</span>
+                  <FlaticonIcon name="fi-rr-sign-out-alt" size={14} /> <span>Sign out of account</span>
                 </div>
               )}
             </div>

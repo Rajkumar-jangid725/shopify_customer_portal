@@ -25,6 +25,7 @@ export interface DetectedThemePalette {
   labelColor?: string;
   inputBgColor?: string;
   borderColor?: string;
+  textMuted?: string;
   navBorder?: string;
   navCustomerName?: string;
   navHeaderBg?: string;
@@ -62,6 +63,7 @@ export interface PortalThemeTokens {
 
   // Borders & radii
   borderColor: string;
+  textMuted: string;
   borderRadius: string;
   radiusSm: string;
   radiusMd: string;
@@ -90,9 +92,12 @@ export interface PortalThemeTokens {
   menuTextSize: number;
 }
 
+export const DEFAULT_HEADING_FONT_OPTION = "Bellefair, 'Cormorant Garamond', serif";
+export const DEFAULT_CONTENT_FONT_OPTION = "Inter, sans-serif";
+
 export const PORTAL_FONT_OPTIONS = [
-  { label: "Bellefair (Default Luxury Serif)", value: "Bellefair, 'Cormorant Garamond', serif" },
-  { label: "Inter (Modern Clean Sans)", value: "Inter, sans-serif" },
+  { label: "Bellefair (Default Luxury Serif)", value: DEFAULT_HEADING_FONT_OPTION },
+  { label: "Inter (Modern Clean Sans)", value: DEFAULT_CONTENT_FONT_OPTION },
   { label: "Roboto (Clean Standard)", value: "Roboto, sans-serif" },
   { label: "Poppins (Geometric Sans)", value: "Poppins, sans-serif" },
   { label: "Playfair Display (Classic Editorial)", value: "Playfair Display, Georgia, serif" },
@@ -114,43 +119,39 @@ export const DEFAULT_PORTAL_SETTINGS = {
     ordersPerPage: 4,
     returnRequest: false,
   },
-  forYou: {
-    showRecommendations: true,
-    showRecentlyViewed: true,
-    showLoyaltyPerks: true,
-    showWishlist: true,
-  },
   colorTypography: {
-    fullContainerBg: "#F8FAFC",
+    fullContainerBg: "#F4F5F7",
     halfContainerBg: "#FFFFFF",
-    foreground: "#FAF7F2",
-    foregroundText: "#1A1A1A",
-    primaryBtnBg: "#121212",
+    foreground: "#FBF9F6",
+    foregroundText: "#111827",
+    primaryBtnBg: "#1E4D4B",
     primaryBtnText: "#FFFFFF",
-    primaryBtnHover: "#2D2D2D",
+    primaryBtnHover: "#163B39",
     secondaryBtnBg: "#FFFFFF",
-    secondaryBtnText: "#121212",
-    textColor: "#4C4D4D",
-    headingColor: "#121212",
-    labelColor: "#78716C",
+    secondaryBtnText: "#1E4D4B",
+    textColor: "#334155",
+    headingColor: "#0F172A",
+    labelColor: "#64748B",
     inputBgColor: "#FFFFFF",
-    borderColor: "#E8E3DD",
+    borderColor: "#E2E8F0",
     borderRadius: "8px",
     inheritThemeColors: true,
     textSize: 15,
     headingSize: 30,
+    headingFontFamily: DEFAULT_HEADING_FONT_OPTION,
+    contentFontFamily: DEFAULT_CONTENT_FONT_OPTION,
   },
   navigationStyle: {
     mobileStyle: "slides" as "toggle" | "slides",
-    border: "#E5E5E5",
-    customerName: "#121212",
-    headerBg: "#F8F8F8",
+    border: "#E2E8F0",
+    customerName: "#0F172A",
+    headerBg: "#FBF9F6",
     itemsBg: "#FFFFFF",
-    itemText: "#121212",
-    activeItemBg: "#121212",
+    itemText: "#1E293B",
+    activeItemBg: "#1E4D4B",
     activeItemText: "#FFFFFF",
     hoverItemBg: "#F1F5F9",
-    hoverItemText: "#121212",
+    hoverItemText: "#1E4D4B",
     menuTextSize: 15,
   },
   address: {
@@ -246,16 +247,46 @@ export function blendHex(hexA: string, hexB: string, weightB: number): string {
   );
 }
 
+export function getRelativeLuminance(hex: string): number {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return 1;
+  const toLinear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(rgb[0]) + 0.7152 * toLinear(rgb[1]) + 0.0722 * toLinear(rgb[2]);
+}
+
+export function getContrastRatio(hexA: string, hexB: string): number {
+  const l1 = getRelativeLuminance(hexA);
+  const l2 = getRelativeLuminance(hexB);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 export function getContrastingTextHex(bgHex: string): string {
-  const rgb = hexToRgb(bgHex);
-  if (!rgb) return "#FFFFFF";
-  const luminance = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
-  return luminance > 0.62 ? "#121212" : "#FFFFFF";
+  const lum = getRelativeLuminance(bgHex);
+  return lum > 0.34 ? "#111827" : "#FFFFFF";
+}
+
+export function ensureContrastText(
+  preferredText: string | undefined | null,
+  bgHex: string,
+  minRatio = 4.5,
+): string {
+  const candidate = normalizeHexColor(preferredText);
+  if (candidate && getContrastRatio(candidate, bgHex) >= minRatio) {
+    return candidate;
+  }
+  const dark = "#111827";
+  const light = "#FFFFFF";
+  return getContrastRatio(dark, bgHex) >= getContrastRatio(light, bgHex) ? dark : light;
 }
 
 /**
  * Expands raw theme colors (background, foreground/text, primary button, button text, secondary)
- * into a complete, harmonious DetectedThemePalette covering every portal color slot.
+ * into a complete, harmonious, WCAG-contrasting DetectedThemePalette covering every portal color slot.
  */
 export function buildCompleteThemePalette(
   raw: {
@@ -270,57 +301,120 @@ export function buildCompleteThemePalette(
     border?: string | null;
   },
 ): DetectedThemePalette {
-  const bg = normalizeHexColor(raw.background) || "#FFFFFF";
-  const text = normalizeHexColor(raw.text) || getContrastingTextHex(bg);
-  const primary = normalizeHexColor(raw.primary) || text;
-  const primaryText =
-    normalizeHexColor(raw.primaryText) || getContrastingTextHex(primary);
+  const bg = normalizeHexColor(raw.background) || "#F4F5F7";
+  const bgLum = getRelativeLuminance(bg);
+  const isDarkBg = bgLum < 0.25;
 
-  const bgRgb = hexToRgb(bg) || [255, 255, 255];
-  const isDarkBg = (0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2]) / 255 < 0.45;
+  // Ensure crisp readable base text against container background
+  const text = ensureContrastText(raw.text, bg, 7.0);
 
+  // Clean card & subtle surface backgrounds matching light/dark polarity with high contrast
+  const cardBg = isDarkBg ? blendHex(bg, "#FFFFFF", 0.05) : "#FFFFFF";
+  const rawSurface = normalizeHexColor(raw.surfaceBg);
+  const surfaceLuminanceOk = rawSurface
+    ? isDarkBg
+      ? getRelativeLuminance(rawSurface) <= 0.25
+      : getRelativeLuminance(rawSurface) >= 0.78
+    : false;
+  const surfaceContrastOk = rawSurface
+    ? getContrastRatio(text, rawSurface) >= 6.0
+    : false;
   const surfaceBg =
-    normalizeHexColor(raw.surfaceBg) ||
-    (isDarkBg ? blendHex(bg, "#FFFFFF", 0.06) : blendHex(bg, text, 0.03));
-  const cardBg = isDarkBg ? blendHex(bg, "#FFFFFF", 0.04) : "#FFFFFF";
+    rawSurface && surfaceLuminanceOk && surfaceContrastOk
+      ? rawSurface
+      : isDarkBg
+        ? blendHex(bg, "#FFFFFF", 0.08)
+        : blendHex(bg, text, 0.03);
+
+  // Pick a distinct, legible primary accent color
+  let primary = normalizeHexColor(raw.primary) || DEFAULT_PORTAL_SETTINGS.colorTypography.primaryBtnBg;
+  if (getContrastRatio(primary, cardBg) < 3.0 && getContrastRatio(primary, surfaceBg) < 3.0) {
+    primary = isDarkBg ? "#38BDF8" : DEFAULT_PORTAL_SETTINGS.colorTypography.primaryBtnBg;
+  }
+  const primaryText = ensureContrastText(raw.primaryText, primary, 4.5);
+  const primaryHover = blendHex(primary, isDarkBg ? "#FFFFFF" : "#000000", 0.14);
+
   const border =
     normalizeHexColor(raw.border) ||
     blendHex(bg, text, isDarkBg ? 0.18 : 0.12);
-  const label = blendHex(text, bg, 0.32);
-  const primaryHover = blendHex(primary, isDarkBg ? "#FFFFFF" : "#000000", 0.14);
-  const secondaryBg = normalizeHexColor(raw.secondary) || cardBg;
-  const secondaryText =
-    normalizeHexColor(raw.secondaryText) || getContrastingTextHex(secondaryBg);
-  const hoverItemBg = blendHex(surfaceBg, primary, 0.1);
-  const hoverItemText = primary;
+  const headingColor = ensureContrastText(text, cardBg, 7.0);
+  const foregroundText = ensureContrastText(text, surfaceBg, 7.0);
+  const bodyText = ensureContrastText(blendHex(text, cardBg, 0.16), cardBg, 6.0);
+
+  // Muted & label colors guaranteed >= 4.5:1 on both cardBg and surfaceBg
+  let labelColor = blendHex(text, surfaceBg, 0.42);
+  if (getContrastRatio(labelColor, surfaceBg) < 4.5 || getContrastRatio(labelColor, cardBg) < 4.5) {
+    labelColor = blendHex(text, surfaceBg, 0.25);
+  }
+  const textMuted = ensureContrastText(labelColor, surfaceBg, 4.5);
+
+  const rawSecondaryBg = normalizeHexColor(raw.secondary);
+  const secondarySamePolarity = rawSecondaryBg
+    ? isDarkBg
+      ? getRelativeLuminance(rawSecondaryBg) <= 0.3
+      : getRelativeLuminance(rawSecondaryBg) >= 0.7
+    : false;
+  const secondaryBg = rawSecondaryBg && secondarySamePolarity ? rawSecondaryBg : cardBg;
+  const secondaryText = ensureContrastText(raw.secondaryText || primary, secondaryBg, 4.5);
+
+  const navItemsBg = cardBg;
+  const navHeaderBg = surfaceBg;
+  const navItemText = ensureContrastText(text, navItemsBg, 6.0);
+  const hoverItemBg = blendHex(navItemsBg, primary, isDarkBg ? 0.16 : 0.08);
+  const hoverItemText = ensureContrastText(primary, hoverItemBg, 4.5);
 
   return {
     source: raw.source || "theme_css",
     fullContainerBg: bg,
     halfContainerBg: cardBg,
     foreground: surfaceBg,
-    foregroundText: text,
+    foregroundText,
     primaryBtnBg: primary,
     primaryBtnText: primaryText,
     primaryBtnHover: primaryHover,
     secondaryBtnBg: secondaryBg,
     secondaryBtnText: secondaryText,
-    textColor: blendHex(text, bg, 0.18),
-    headingColor: text,
-    labelColor: label,
+    textColor: bodyText,
+    headingColor,
+    labelColor: textMuted,
     inputBgColor: cardBg,
     borderColor: border,
+    textMuted,
     navBorder: border,
-    navCustomerName: text,
-    navHeaderBg: surfaceBg,
-    navItemsBg: surfaceBg,
-    navItemText: text,
+    navCustomerName: foregroundText,
+    navHeaderBg,
+    navItemsBg,
+    navItemText,
     navActiveBg: primary,
     navActiveText: primaryText,
     navHoverBg: hoverItemBg,
     navHoverText: hoverItemText,
     detectedAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Re-validates a previously stored DetectedThemePalette so stale muddy/low-contrast
+ * theme caches (e.g. mid-gray #686868 surface with #000000 text) are automatically healed.
+ */
+export function sanitizeDetectedThemePalette(
+  palette?: DetectedThemePalette | null,
+): DetectedThemePalette | null {
+  if (!palette || typeof palette !== "object") return null;
+  if (!palette.fullContainerBg && !palette.primaryBtnBg && !palette.headingColor) {
+    return null;
+  }
+  return buildCompleteThemePalette({
+    source: palette.source,
+    background: palette.fullContainerBg,
+    surfaceBg: palette.foreground,
+    text: palette.headingColor || palette.foregroundText || palette.textColor,
+    primary: palette.primaryBtnBg || palette.navActiveBg,
+    primaryText: palette.primaryBtnText || palette.navActiveText,
+    secondary: palette.secondaryBtnBg,
+    secondaryText: palette.secondaryBtnText,
+    border: palette.borderColor,
+  });
 }
 
 function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
@@ -341,6 +435,38 @@ export function parsePortalSettingsJson(raw?: string | null): Record<string, any
   }
 }
 
+function normalizeCountryName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/\s*&\s*/g, " and ")
+    .replace(/\s+/g, " ");
+}
+
+export function getAllowedCountries(settings?: Record<string, any> | null): string[] {
+  const list = settings?.address?.allowedCountries;
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = normalizeCountryName(trimmed);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function isCountryAllowed(country: string, allowedCountries: string[]): boolean {
+  if (!allowedCountries.length) return true;
+  const target = normalizeCountryName(country || "");
+  if (!target) return false;
+  return allowedCountries.some((c) => normalizeCountryName(c) === target);
+}
+
 function resolveRadii(rawRadius: string): { sm: string; md: string; lg: string } {
   const parsed = parseFloat(rawRadius);
   if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -356,76 +482,145 @@ function resolveRadii(rawRadius: string): { sm: string; md: string; lg: string }
   };
 }
 
-function resolveFonts(rawFontFamily?: string | null): {
+const DEFAULT_HEADING_STACK = "'Bellefair', 'Cormorant Garamond', Garamond, Georgia, serif";
+const DEFAULT_CONTENT_STACK = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+const DEFAULT_EDITORIAL_STACK = "'Cormorant Garamond', 'Bellefair', Garamond, Georgia, serif";
+
+const SERIF_FALLBACK_REGEX = /(?:^|[^a-zA-Z-])serif\b/i;
+
+function isSerifFontChoice(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  return (
+    SERIF_FALLBACK_REGEX.test(raw) ||
+    lower.includes("playfair") ||
+    lower.includes("georgia") ||
+    lower.includes("garamond") ||
+    lower.includes("bellefair")
+  );
+}
+
+/**
+ * Resolves the initial/stored Heading and Content font dropdown values,
+ * migrating legacy single-font configurations seamlessly without altering existing stores.
+ */
+export function resolveInitialFontSelections(
+  legacyFontFamily?: string | null,
+  colorTypography?: Record<string, any> | null,
+): { headingFontFamily: string; contentFontFamily: string } {
+  const ct = colorTypography || {};
+  const legacyRaw = typeof legacyFontFamily === "string" ? legacyFontFamily.trim() : "";
+  const legacyLower = legacyRaw.toLowerCase();
+  const isLegacyDefaultOrTheme =
+    !legacyRaw ||
+    legacyLower === "inherit" ||
+    legacyLower === "bellefair" ||
+    legacyLower.includes("bellefair") ||
+    legacyLower.includes("theme");
+  const isLegacySerif = isLegacyDefaultOrTheme || isSerifFontChoice(legacyRaw);
+
+  const headingFontFamily =
+    typeof ct.headingFontFamily === "string" && ct.headingFontFamily.trim()
+      ? ct.headingFontFamily.trim()
+      : isLegacyDefaultOrTheme
+        ? DEFAULT_HEADING_FONT_OPTION
+        : legacyRaw;
+
+  const contentFontFamily =
+    typeof ct.contentFontFamily === "string" && ct.contentFontFamily.trim()
+      ? ct.contentFontFamily.trim()
+      : isLegacySerif
+        ? DEFAULT_CONTENT_FONT_OPTION
+        : legacyRaw;
+
+  return { headingFontFamily, contentFontFamily };
+}
+
+function resolveSingleFontStack(
+  rawFontFamily: string | null | undefined,
+  role: "heading" | "content",
+): { stack: string; googleFamilyParam: string | null; isBellefair: boolean } {
+  const raw = (rawFontFamily || "").trim();
+  const lower = raw.toLowerCase();
+
+  if (!raw || lower === "inherit" || lower.includes("theme")) {
+    return {
+      stack: role === "heading" ? DEFAULT_HEADING_STACK : DEFAULT_CONTENT_STACK,
+      googleFamilyParam: null,
+      isBellefair: role === "heading",
+    };
+  }
+
+  if (lower === "bellefair" || lower.includes("bellefair")) {
+    return {
+      stack: DEFAULT_HEADING_STACK,
+      googleFamilyParam: null,
+      isBellefair: true,
+    };
+  }
+
+  const primaryFontName = raw.split(",")[0].replace(/['"]/g, "").trim();
+  const primaryLower = primaryFontName.toLowerCase();
+  const isSystemFont =
+    !primaryFontName ||
+    primaryFontName.startsWith("-apple-system") ||
+    primaryLower === "sans-serif" ||
+    primaryLower === "serif" ||
+    primaryLower === "monospace";
+
+  if (isSystemFont) {
+    const safeStack = sanitizeCssValue(
+      raw,
+      role === "heading" ? DEFAULT_HEADING_STACK : DEFAULT_CONTENT_STACK,
+    );
+    return { stack: safeStack, googleFamilyParam: null, isBellefair: false };
+  }
+
+  if (primaryLower === "inter") {
+    return { stack: DEFAULT_CONTENT_STACK, googleFamilyParam: null, isBellefair: false };
+  }
+
+  const isSerif = isSerifFontChoice(raw);
+  const fallbackStack = isSerif
+    ? "Georgia, serif"
+    : "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  const safeFontName = primaryFontName.replace(/['";<>{}]/g, "");
+
+  return {
+    stack: `'${safeFontName}', ${fallbackStack}`,
+    googleFamilyParam: `${encodeURIComponent(primaryFontName)}:wght@400;500;600;700`,
+    isBellefair: false,
+  };
+}
+
+function resolveFonts(
+  rawHeadingFont?: string | null,
+  rawContentFont?: string | null,
+): {
   bodyFontFamily: string;
   headingFontFamily: string;
   editorialFontFamily: string;
   googleFontsHref: string;
 } {
-  const raw = (rawFontFamily || "").trim();
-  const lower = raw.toLowerCase();
-
   const baseFamilies = [
     "Bellefair",
     "Cormorant+Garamond:wght@400;500;600",
     "Inter:wght@400;500;600;700",
   ];
 
-  if (
-    !raw ||
-    lower === "inherit" ||
-    lower === "bellefair" ||
-    lower.includes("bellefair") ||
-    lower.includes("theme")
-  ) {
-    return {
-      bodyFontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-      headingFontFamily: "'Bellefair', 'Cormorant Garamond', Garamond, Georgia, serif",
-      editorialFontFamily: "'Cormorant Garamond', 'Bellefair', Garamond, Georgia, serif",
-      googleFontsHref: `https://fonts.googleapis.com/css2?${baseFamilies.map((f) => `family=${f}`).join("&")}&display=swap`,
-    };
+  const heading = resolveSingleFontStack(rawHeadingFont, "heading");
+  const content = resolveSingleFontStack(rawContentFont, "content");
+
+  const families = [...baseFamilies];
+  for (const extra of [heading.googleFamilyParam, content.googleFamilyParam]) {
+    if (extra && !families.includes(extra)) {
+      families.push(extra);
+    }
   }
-
-  const primaryFontName = raw.split(",")[0].replace(/['"]/g, "").trim();
-  const isSystemFont =
-    !primaryFontName ||
-    primaryFontName.startsWith("-apple-system") ||
-    primaryFontName.toLowerCase() === "sans-serif" ||
-    primaryFontName.toLowerCase() === "serif" ||
-    primaryFontName.toLowerCase() === "monospace";
-
-  if (isSystemFont) {
-    const safeStack = sanitizeCssValue(
-      raw,
-      "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-    );
-    return {
-      bodyFontFamily: safeStack,
-      headingFontFamily: safeStack,
-      editorialFontFamily: safeStack,
-      googleFontsHref: `https://fonts.googleapis.com/css2?${baseFamilies.map((f) => `family=${f}`).join("&")}&display=swap`,
-    };
-  }
-
-  const extraFamily = `${encodeURIComponent(primaryFontName)}:wght@400;500;600;700`;
-  const families =
-    primaryFontName.toLowerCase() === "inter"
-      ? baseFamilies
-      : [...baseFamilies, extraFamily];
-
-  const isSerif = lower.includes("serif") || lower.includes("playfair") || lower.includes("georgia");
-  const fallbackStack = isSerif
-    ? "Georgia, serif"
-    : "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  const safeFontName = primaryFontName.replace(/['";<>{}]/g, "");
-  const resolvedStack = `'${safeFontName}', ${fallbackStack}`;
 
   return {
-    bodyFontFamily: isSerif
-      ? "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
-      : resolvedStack,
-    headingFontFamily: resolvedStack,
-    editorialFontFamily: resolvedStack,
+    bodyFontFamily: content.stack,
+    headingFontFamily: heading.stack,
+    editorialFontFamily: heading.isBellefair ? DEFAULT_EDITORIAL_STACK : heading.stack,
     googleFontsHref: `https://fonts.googleapis.com/css2?${families.map((f) => `family=${f}`).join("&")}&display=swap`,
   };
 }
@@ -433,7 +628,10 @@ function resolveFonts(rawFontFamily?: string | null): {
 export function resolvePortalThemeTokens(
   config: Record<string, any> | null | undefined,
   explicitSettings?: Record<string, any> | null,
-  explicitFontFamily?: string | null,
+  explicitFontFamily?:
+    | string
+    | null
+    | { headingFontFamily?: string | null; contentFontFamily?: string | null },
   explicitThemePalette?: DetectedThemePalette | null,
 ): PortalThemeTokens {
   const parsedFromConfig = parsePortalSettingsJson(config?.baseFontSize);
@@ -447,17 +645,24 @@ export function resolvePortalThemeTokens(
       ? Boolean(ct.inheritThemeColors)
       : config?.inheritThemeColors !== false;
 
-  const themePalette: DetectedThemePalette | null =
+  const rawThemePalette: DetectedThemePalette | null =
     explicitThemePalette || rawSettings.detectedThemePalette || parsedFromConfig.detectedThemePalette || null;
-  const useTheme = isInheritingTheme && Boolean(themePalette && (themePalette.primaryBtnBg || themePalette.fullContainerBg || themePalette.headingColor));
+  const themePalette = isInheritingTheme ? sanitizeDetectedThemePalette(rawThemePalette) : null;
+  const useTheme = Boolean(
+    isInheritingTheme &&
+      themePalette &&
+      (themePalette.primaryBtnBg || themePalette.fullContainerBg || themePalette.headingColor),
+  );
   const tp = useTheme ? themePalette! : {};
 
+  // When Inherit Theme Colors is OFF, honor explicit custom colors or the app's fixed default palette
+  // (without letting stale legacy DB fallback colors override the app default combination).
   const fullContainerBg = sanitizeCssValue(
     tp.fullContainerBg || ct.fullContainerBg,
     DEFAULT_PORTAL_SETTINGS.colorTypography.fullContainerBg,
   );
   const halfContainerBg = sanitizeCssValue(
-    tp.halfContainerBg || ct.halfContainerBg || config?.cardBgColor,
+    tp.halfContainerBg || ct.halfContainerBg || (!isInheritingTheme ? undefined : config?.cardBgColor),
     DEFAULT_PORTAL_SETTINGS.colorTypography.halfContainerBg,
   );
   const foreground = sanitizeCssValue(
@@ -470,7 +675,7 @@ export function resolvePortalThemeTokens(
   );
 
   const primaryBtnBg = sanitizeCssValue(
-    tp.primaryBtnBg || ct.primaryBtnBg || config?.primaryColor || nav.activeItemBg,
+    tp.primaryBtnBg || ct.primaryBtnBg || (!isInheritingTheme ? undefined : config?.primaryColor) || nav.activeItemBg,
     DEFAULT_PORTAL_SETTINGS.colorTypography.primaryBtnBg,
   );
   const primaryBtnText = sanitizeCssValue(
@@ -478,11 +683,11 @@ export function resolvePortalThemeTokens(
     DEFAULT_PORTAL_SETTINGS.colorTypography.primaryBtnText,
   );
   const primaryBtnHover = sanitizeCssValue(
-    tp.primaryBtnHover || ct.primaryBtnHover || primaryBtnBg,
+    tp.primaryBtnHover || ct.primaryBtnHover || (tp.primaryBtnBg || ct.primaryBtnBg ? primaryBtnBg : undefined),
     DEFAULT_PORTAL_SETTINGS.colorTypography.primaryBtnHover,
   );
   const secondaryBtnBg = sanitizeCssValue(
-    tp.secondaryBtnBg || ct.secondaryBtnBg || config?.secondaryColor,
+    tp.secondaryBtnBg || ct.secondaryBtnBg || (!isInheritingTheme ? undefined : config?.secondaryColor),
     DEFAULT_PORTAL_SETTINGS.colorTypography.secondaryBtnBg,
   );
   const secondaryBtnText = sanitizeCssValue(
@@ -491,11 +696,11 @@ export function resolvePortalThemeTokens(
   );
 
   const textColor = sanitizeCssValue(
-    tp.textColor || ct.textColor || config?.textColor,
+    tp.textColor || ct.textColor || (!isInheritingTheme ? undefined : config?.textColor),
     DEFAULT_PORTAL_SETTINGS.colorTypography.textColor,
   );
   const headingColor = sanitizeCssValue(
-    tp.headingColor || ct.headingColor || config?.headingColor,
+    tp.headingColor || ct.headingColor || (!isInheritingTheme ? undefined : config?.headingColor),
     DEFAULT_PORTAL_SETTINGS.colorTypography.headingColor,
   );
   const labelColor = sanitizeCssValue(
@@ -508,8 +713,12 @@ export function resolvePortalThemeTokens(
   );
 
   const borderColor = sanitizeCssValue(
-    tp.borderColor || ct.borderColor || config?.borderColor,
+    tp.borderColor || ct.borderColor || (!isInheritingTheme ? undefined : config?.borderColor),
     DEFAULT_PORTAL_SETTINGS.colorTypography.borderColor,
+  );
+  const textMuted = sanitizeCssValue(
+    tp.textMuted,
+    ensureContrastText(labelColor, halfContainerBg, 4.5),
   );
   const borderRadius = sanitizeCssValue(
     ct.borderRadius || config?.borderRadius,
@@ -544,15 +753,15 @@ export function resolvePortalThemeTokens(
     DEFAULT_PORTAL_SETTINGS.navigationStyle.headerBg,
   );
   const navItemsBg = sanitizeCssValue(
-    tp.navItemsBg || nav.itemsBg || config?.sidebarBgColor,
+    tp.navItemsBg || nav.itemsBg || (!isInheritingTheme ? undefined : config?.sidebarBgColor),
     DEFAULT_PORTAL_SETTINGS.navigationStyle.itemsBg,
   );
   const navItemText = sanitizeCssValue(
-    tp.navItemText || nav.itemText || textColor,
+    tp.navItemText || nav.itemText,
     DEFAULT_PORTAL_SETTINGS.navigationStyle.itemText,
   );
   const navActiveBg = sanitizeCssValue(
-    tp.navActiveBg || nav.activeItemBg || primaryBtnBg,
+    tp.navActiveBg || nav.activeItemBg || (tp.primaryBtnBg || ct.primaryBtnBg ? primaryBtnBg : undefined),
     DEFAULT_PORTAL_SETTINGS.navigationStyle.activeItemBg,
   );
   const navActiveText = sanitizeCssValue(
@@ -576,7 +785,17 @@ export function resolvePortalThemeTokens(
   const mobileStyle: "toggle" | "slides" =
     nav.mobileStyle === "toggle" ? "toggle" : "slides";
 
-  const fonts = resolveFonts(explicitFontFamily ?? config?.fontFamily);
+  const explicitFontsObj =
+    explicitFontFamily && typeof explicitFontFamily === "object"
+      ? explicitFontFamily
+      : null;
+  const legacyFontArg =
+    typeof explicitFontFamily === "string" ? explicitFontFamily : config?.fontFamily;
+  const initialFontPair = resolveInitialFontSelections(legacyFontArg, ct);
+  const fonts = resolveFonts(
+    explicitFontsObj?.headingFontFamily ?? initialFontPair.headingFontFamily,
+    explicitFontsObj?.contentFontFamily ?? initialFontPair.contentFontFamily,
+  );
 
   return {
     isInheritingTheme,
@@ -595,6 +814,7 @@ export function resolvePortalThemeTokens(
     labelColor,
     inputBgColor,
     borderColor,
+    textMuted,
     borderRadius,
     radiusSm: radii.sm,
     radiusMd: radii.md,
@@ -646,7 +866,7 @@ export function buildPortalCssVariables(t: PortalThemeTokens): string {
     --portal-label: ${t.labelColor};
     --portal-input-bg: ${t.inputBgColor};
     --portal-input-height: 46px;
-    --portal-text-muted: #64748B;
+    --portal-text-muted: ${t.textMuted};
     --portal-gold: ${t.primaryColor};
     --portal-gold-dark: ${t.labelColor};
     --portal-gold-light: ${t.foreground};
@@ -725,7 +945,8 @@ function splitTopLevelSelectors(selectorList: string): string[] {
 const PREVIEW_TO_STOREFRONT_CLASS_MAP: Record<string, string> = {
   ".portal-pv-outer": ".portal-page-outer",
   ".portal-pv-scope": ".portal-dashboard",
-  ".portal-pv-hero-watermark": ".portal-hero-banner::after",
+  ".portal-pv-hero-watermark-text": ".portal-hero-watermark-text",
+  ".portal-pv-hero-watermark": ".portal-hero-watermark",
   ".portal-pv-hero-title": ".portal-hero-title",
   ".portal-pv-hero": ".portal-hero-banner",
   ".portal-pv-avatar": ".portal-avatar-circle",

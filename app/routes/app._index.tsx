@@ -24,9 +24,15 @@ import { TitleBar, useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { getPortalConfig, savePortalConfig, type MenuItemData } from "../services/portal.server";
 import { LiveStorefrontPreview } from "../components/LiveStorefrontPreview";
+import { FlaticonIcon } from "../components/FlaticonIcon";
+import { FLATICON_MENU_OPTIONS, normalizeFlaticonIcon } from "../utils/flaticon";
 import {
+  DEFAULT_CONTENT_FONT_OPTION,
+  DEFAULT_HEADING_FONT_OPTION,
   DEFAULT_PORTAL_SETTINGS,
+  PORTAL_FONT_OPTIONS,
   parsePortalSettingsJson,
+  resolveInitialFontSelections,
   resolvePortalThemeTokens,
 } from "../utils/portal-theme";
 import { detectShopThemePalette } from "../services/theme-colors.server";
@@ -186,14 +192,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const primaryColor =
       parsedSettings?.colorTypography?.primaryBtnBg ||
       parsedSettings?.navigationStyle?.activeItemBg ||
-      "#008060";
+      "#1E4D4B";
     const secondaryColor =
       parsedSettings?.colorTypography?.secondaryBtnBg ||
-      "#F1F5F9";
+      "#FFFFFF";
     const sidebarBgColor =
       parsedSettings?.navigationStyle?.itemsBg ||
       parsedSettings?.colorTypography?.halfContainerBg ||
-      "#F8FAFC";
+      "#FFFFFF";
     const cardBgColor =
       parsedSettings?.colorTypography?.halfContainerBg ||
       parsedSettings?.colorTypography?.foreground ||
@@ -203,7 +209,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       "#E2E8F0";
     const textColor =
       parsedSettings?.colorTypography?.textColor ||
-      "#1A1A1A";
+      "#334155";
     const headingColor =
       parsedSettings?.colorTypography?.headingColor ||
       "#0F172A";
@@ -251,22 +257,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   return json({ success: false });
 };
 
-const ICON_OPTIONS = [
-  { label: "👤 Profile / Details", value: "👤" },
-  { label: "🛒 Shopping Cart / Orders", value: "🛒" },
-  { label: "🏅 Medal / Loyalty Rewards", value: "🏅" },
-  { label: "📍 Location / Addresses", value: "📍" },
-  { label: "💬 Message / WhatsApp Support", value: "💬" },
-  { label: "📦 Package / Shipment Tracking", value: "📦" },
-  { label: "🔄 Return / Exchange Requests", value: "🔄" },
-  { label: "🎁 Gift / Coupons & Offers", value: "🎁" },
-  { label: "❤️ Heart / Wishlist", value: "❤️" },
-  { label: "❓ Question / FAQ & Help", value: "❓" },
-  { label: "📄 Document / Invoice & Receipts", value: "📄" },
-  { label: "💳 Card / Payment Methods", value: "💳" },
-  { label: "⚙️ Gear / Account Preferences", value: "⚙️" },
-  { label: "🔗 Link / External Destination", value: "🔗" },
-];
+const ICON_OPTIONS = FLATICON_MENU_OPTIONS;
 
 const LINK_TYPE_OPTIONS = [
   { label: "Internal Account Page (details, orders, vip-rewards, addresses)", value: "INTERNAL_PAGE" },
@@ -285,19 +276,11 @@ const BADGE_TONE_OPTIONS = [
 
 function DragHandleIcon() {
   return (
-    <svg
-      viewBox="0 0 20 20"
-      style={{
-        width: "18px",
-        height: "18px",
-        fill: "#8C9196",
-        display: "block",
-      }}
-      focusable="false"
-      aria-hidden="true"
-    >
-      <path d="M7 4a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zm0 6a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zm0 6a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zm6-12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zm0 6a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zm0 6a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z" />
-    </svg>
+    <FlaticonIcon
+      name="fi-rr-menu-dots-vertical"
+      size={16}
+      color="#8C9196"
+    />
   );
 }
 
@@ -380,8 +363,8 @@ function ColorPickerField({
         <label style={{ fontSize: "13px", fontWeight: 500, color: "#1E293B" }}>
           {label}
         </label>
-        <span style={{ fontSize: "11px", color: "#94A3B8", cursor: "help" }} title={helpText || label}>
-          ⓘ
+        <span style={{ display: "inline-flex", alignItems: "center", color: "#94A3B8", cursor: "help" }} title={helpText || label}>
+          <FlaticonIcon name="fi-rr-info" size={12} />
         </span>
       </div>
       <div
@@ -476,26 +459,32 @@ export default function Index() {
   const fetcher = useFetcher();
   const shopify = useAppBridge();
 
-  const [selectedTab, setSelectedTab] = useState(0); // 0: General, 1: For you, 2: Color & Typography, 3: Navigation Style, 4: Address
+  const [selectedTab, setSelectedTab] = useState(0); // 0: General, 1: Color & Typography, 2: Navigation, 3: Address
 
   // Initial settings state parsing from baseFontSize or defaults
   const initialSettings = (() => {
     try {
       if (config.baseFontSize && config.baseFontSize.startsWith("{")) {
         const parsed = JSON.parse(config.baseFontSize);
+        const { forYou: _removedForYou, ...restParsed } = parsed;
         const parsedInherit =
           parsed?.colorTypography?.inheritThemeColors !== undefined
             ? Boolean(parsed.colorTypography.inheritThemeColors)
             : config.inheritThemeColors !== false;
+        const initialFonts = resolveInitialFontSelections(
+          config.fontFamily,
+          parsed?.colorTypography || null,
+        );
         return {
           ...DEFAULT_APP_SETTINGS,
-          ...parsed,
+          ...restParsed,
           general: { ...DEFAULT_APP_SETTINGS.general, ...(parsed.general || {}) },
-          forYou: { ...DEFAULT_APP_SETTINGS.forYou, ...(parsed.forYou || {}) },
           colorTypography: {
             ...DEFAULT_APP_SETTINGS.colorTypography,
             ...(parsed.colorTypography || {}),
             inheritThemeColors: parsedInherit,
+            headingFontFamily: initialFonts.headingFontFamily,
+            contentFontFamily: initialFonts.contentFontFamily,
           },
           navigationStyle: { ...DEFAULT_APP_SETTINGS.navigationStyle, ...(parsed.navigationStyle || {}) },
           address: {
@@ -505,30 +494,26 @@ export default function Index() {
           },
           customFields: Array.isArray(parsed.customFields)
             ? parsed.customFields.filter(
-                (f: any) => f && f.id !== "cf-1" && f.id !== "cf-2",
-              )
+              (f: any) => f && f.id !== "cf-1" && f.id !== "cf-2",
+            )
             : [],
         };
       }
     } catch (e) { }
+    const fallbackFonts = resolveInitialFontSelections(config.fontFamily, null);
     return {
       ...DEFAULT_APP_SETTINGS,
       colorTypography: {
         ...DEFAULT_APP_SETTINGS.colorTypography,
         inheritThemeColors: config.inheritThemeColors !== false,
+        headingFontFamily: fallbackFonts.headingFontFamily,
+        contentFontFamily: fallbackFonts.contentFontFamily,
       },
     };
   })();
 
   const [settings, setSettings] = useState(initialSettings);
   const [customCss, setCustomCss] = useState<string>((config as any).customCss || "");
-  const normalizedInitialFont =
-    !config.fontFamily ||
-      config.fontFamily === "inherit" ||
-      config.fontFamily.toLowerCase() === "bellefair"
-      ? "Bellefair, 'Cormorant Garamond', serif"
-      : config.fontFamily;
-  const [fontFamily, setFontFamily] = useState(normalizedInitialFont);
   const [countrySearch, setCountrySearch] = useState("");
 
   // Navigation Menus State
@@ -538,7 +523,7 @@ export default function Index() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [modalLabel, setModalLabel] = useState("");
-  const [modalIcon, setModalIcon] = useState("👤");
+  const [modalIcon, setModalIcon] = useState("fi-rr-user");
   const [modalDestination, setModalDestination] = useState("");
   const [modalLinkType, setModalLinkType] = useState<MenuItemData["linkType"]>("INTERNAL_PAGE");
   const [modalBadgeText, setModalBadgeText] = useState("");
@@ -560,8 +545,7 @@ export default function Index() {
 
   const handleSelectSettingsTab = (tabIndex: number) => {
     setSelectedTab(tabIndex);
-    if (tabIndex === 1) setPreviewTab("vip-rewards");
-    else if (tabIndex === 4) setPreviewTab("addresses");
+    if (tabIndex === 3) setPreviewTab("addresses");
   };
 
   // Drag and drop state for menu reordering
@@ -612,15 +596,15 @@ export default function Index() {
       {
         intent: "save_all",
         portalTitle: config.portalTitle || "Customer Account Portal",
-        primaryColor: effectiveTokens.primaryBtnBg || effectiveTokens.navActiveBg || "#121212",
+        primaryColor: effectiveTokens.primaryBtnBg || effectiveTokens.navActiveBg || "#1E4D4B",
         secondaryColor: effectiveTokens.secondaryBtnBg || "#FFFFFF",
         sidebarBgColor: effectiveTokens.navItemsBg || "#FFFFFF",
         cardBgColor: effectiveTokens.halfContainerBg || "#FFFFFF",
-        borderColor: effectiveTokens.borderColor || "#E5E5E5",
-        textColor: effectiveTokens.textColor || "#4C4D4D",
-        headingColor: effectiveTokens.headingColor || "#121212",
+        borderColor: effectiveTokens.borderColor || "#E2E8F0",
+        textColor: effectiveTokens.textColor || "#334155",
+        headingColor: effectiveTokens.headingColor || "#0F172A",
         borderRadius: settings.colorTypography.borderRadius || "8px",
-        fontFamily,
+        fontFamily: settings.colorTypography.headingFontFamily || DEFAULT_HEADING_FONT_OPTION,
         supportUrl: config.supportUrl || "",
         circleTierTitle: config.circleTierTitle || "VIP Tier Progress",
         circlePageUrl: (config as any).circlePageUrl || "vip-rewards",
@@ -641,17 +625,10 @@ export default function Index() {
     }));
   };
 
-  const updateForYou = (key: string, value: any) => {
-    setSettings((prev: any) => ({
-      ...prev,
-      forYou: { ...prev.forYou, [key]: value },
-    }));
-  };
-
-  const effectiveTokens = resolvePortalThemeTokens(config, settings, fontFamily, themePalette);
+  const effectiveTokens = resolvePortalThemeTokens(config, settings, undefined, themePalette);
 
   const snapshotThemeIntoSettings = (prev: any) => {
-    const t = resolvePortalThemeTokens(config, prev, fontFamily, themePalette);
+    const t = resolvePortalThemeTokens(config, prev, undefined, themePalette);
     return {
       ...prev,
       colorTypography: {
@@ -687,6 +664,26 @@ export default function Index() {
     };
   };
 
+  const applyAppDefaultColors = (prev: any) => ({
+    ...prev,
+    colorTypography: {
+      ...prev.colorTypography,
+      ...DEFAULT_APP_SETTINGS.colorTypography,
+      borderRadius: prev.colorTypography?.borderRadius || DEFAULT_APP_SETTINGS.colorTypography.borderRadius,
+      textSize: prev.colorTypography?.textSize || DEFAULT_APP_SETTINGS.colorTypography.textSize,
+      headingSize: prev.colorTypography?.headingSize || DEFAULT_APP_SETTINGS.colorTypography.headingSize,
+      headingFontFamily: prev.colorTypography?.headingFontFamily || DEFAULT_HEADING_FONT_OPTION,
+      contentFontFamily: prev.colorTypography?.contentFontFamily || DEFAULT_CONTENT_FONT_OPTION,
+      inheritThemeColors: false,
+    },
+    navigationStyle: {
+      ...prev.navigationStyle,
+      ...DEFAULT_APP_SETTINGS.navigationStyle,
+      mobileStyle: prev.navigationStyle?.mobileStyle || DEFAULT_APP_SETTINGS.navigationStyle.mobileStyle,
+      menuTextSize: prev.navigationStyle?.menuTextSize || DEFAULT_APP_SETTINGS.navigationStyle.menuTextSize,
+    },
+  });
+
   const handleToggleInheritTheme = (enabled: boolean) => {
     setSettings((prev: any) => {
       if (enabled) {
@@ -698,7 +695,8 @@ export default function Index() {
           },
         };
       }
-      return snapshotThemeIntoSettings(prev);
+      // When turning off theme inheritance, immediately apply the app's fixed default color combination
+      return applyAppDefaultColors(prev);
     });
   };
 
@@ -775,7 +773,7 @@ export default function Index() {
   const handleOpenAddModal = () => {
     setEditingIndex(null);
     setModalLabel("");
-    setModalIcon("👤");
+    setModalIcon("fi-rr-user");
     setModalDestination("");
     setModalLinkType("INTERNAL_PAGE");
     setModalBadgeText("");
@@ -789,7 +787,7 @@ export default function Index() {
     const item = menuItems[index];
     setEditingIndex(index);
     setModalLabel(item.label);
-    setModalIcon(item.icon);
+    setModalIcon(normalizeFlaticonIcon(item.icon, "fi-rr-user"));
     setModalDestination(item.destination);
     setModalLinkType(item.linkType);
     setModalBadgeText(item.badgeText || "");
@@ -899,9 +897,8 @@ export default function Index() {
 
   const tabs = [
     { id: "general", content: "General" },
-    { id: "for-you", content: "For you" },
     { id: "color-typography", content: "Color & Typography" },
-    { id: "nav-style", content: "Navigation Style" },
+    { id: "nav-style", content: "Navigation" },
     { id: "address", content: "Address" },
   ];
 
@@ -918,7 +915,7 @@ export default function Index() {
       </TitleBar>
 
       <BlockStack gap="400">
-        {/* Top Header Strip with Template name & Quick Manager actions */}
+        {/* Top Header Strip with Template name */}
         <div
           style={{
             display: "flex",
@@ -929,7 +926,9 @@ export default function Index() {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <span style={{ fontSize: "16px", color: "#64748B", cursor: "pointer" }}>←</span>
+            <span style={{ display: "inline-flex", alignItems: "center", color: "#64748B", cursor: "pointer" }}>
+              <FlaticonIcon name="fi-rr-arrow-small-left" size={20} />
+            </span>
             <div>
               <h1 style={{ fontSize: "18px", fontWeight: 700, margin: 0, color: "#1E293B" }}>
                 Template 1
@@ -938,18 +937,6 @@ export default function Index() {
                 Standard side navigation layout
               </p>
             </div>
-          </div>
-
-          <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-            <Button onClick={() => setIsCustomFieldsModalOpen(true)}>
-              Manage custom fields
-            </Button>
-            <Button onClick={() => setIsNavModalOpen(true)}>
-              Manage navigations
-            </Button>
-            <Button variant="primary" onClick={handleSaveAll} disabled={isSaving}>
-              {isSaving ? "Publishing Changes..." : "Save & Publish Changes"}
-            </Button>
           </div>
         </div>
 
@@ -1030,14 +1017,14 @@ export default function Index() {
                                 url={`https://admin.shopify.com/store/${shop.replace(".myshopify.com", "")}/themes/current/editor?context=apps${apiKey ? `&activateAppId=${apiKey}/portal_embed` : ""}`}
                                 target="_blank"
                               >
-                                Activate in Theme Editor ↗
+                                Activate in Theme Editor
                               </Button>
                               <Button
                                 size="slim"
                                 url={`https://${shop}/apps/customerdashboard`}
                                 target="_blank"
                               >
-                                Test Live Dashboard ↗
+                                Test Live Dashboard
                               </Button>
                             </div>
                           </div>
@@ -1137,47 +1124,8 @@ export default function Index() {
                     </>
                   )}
 
-                  {/* TAB 1: FOR YOU SETTINGS */}
+                  {/* TAB 1: COLOR & TYPOGRAPHY SETTINGS (IMAGE 2) */}
                   {selectedTab === 1 && (
-                    <Card>
-                      <BlockStack gap="300">
-                        <Text as="h2" variant="headingMd">
-                          For you & Recommendations
-                        </Text>
-                        <Text as="p" tone="subdued">
-                          Configure dynamic personalized product feeds and VIP loyalty perks for your shoppers.
-                        </Text>
-                        <Divider />
-                        <SettingToggle
-                          label="Recommended Products feed"
-                          subLabel="Show recommended products carousel based on order history"
-                          checked={settings.forYou.showRecommendations}
-                          onChange={(v) => updateForYou("showRecommendations", v)}
-                        />
-                        <SettingToggle
-                          label="Recently viewed products"
-                          subLabel="Track customer browsing and display recently viewed products"
-                          checked={settings.forYou.showRecentlyViewed}
-                          onChange={(v) => updateForYou("showRecentlyViewed", v)}
-                        />
-                        <SettingToggle
-                          label="Loyalty tier progress"
-                          subLabel="Display your linked custom VIP / loyalty page in the customer portal"
-                          checked={settings.forYou.showLoyaltyPerks}
-                          onChange={(v) => updateForYou("showLoyaltyPerks", v)}
-                        />
-                        <SettingToggle
-                          label="Wishlist & Saved Items"
-                          subLabel="Enable customer account wishlist integration"
-                          checked={settings.forYou.showWishlist}
-                          onChange={(v) => updateForYou("showWishlist", v)}
-                        />
-                      </BlockStack>
-                    </Card>
-                  )}
-
-                  {/* TAB 2: COLOR & TYPOGRAPHY SETTINGS (IMAGE 2) */}
-                  {selectedTab === 2 && (
                     <>
                       <Card>
                         <BlockStack gap="200">
@@ -1189,22 +1137,12 @@ export default function Index() {
                             label="Inherit active store theme colors"
                             subLabel={
                               settings.colorTypography.inheritThemeColors
-                                ? "Showing your Shopify theme colors until you change any color below."
-                                : "Custom colors active. Turn on to revert to your Shopify theme colors."
+                                ? "Showing your Shopify theme colors. Turn off to use the app's default colors."
+                                : "App default / custom colors active. Turn on to inherit your Shopify theme colors."
                             }
                             checked={Boolean(settings.colorTypography.inheritThemeColors)}
                             onChange={handleToggleInheritTheme}
                           />
-                          {!settings.colorTypography.inheritThemeColors && (
-                            <div style={{ paddingTop: "4px" }}>
-                              <Button
-                                size="slim"
-                                onClick={() => handleToggleInheritTheme(true)}
-                              >
-                                Reset to Store Theme Colors
-                              </Button>
-                            </div>
-                          )}
                         </BlockStack>
                       </Card>
 
@@ -1357,21 +1295,22 @@ export default function Index() {
                             Portal Font Family
                           </Text>
                           <Text as="p" tone="subdued">
-                            Select the font family for your customer portal. Bellefair is active by default.
+                            Choose separate font families for Headings and Content, or match them across your customer portal.
                           </Text>
                           <Divider />
                           <Select
-                            label="Font Family Selection"
-                            labelHidden
-                            options={[
-                              { label: "Bellefair (Default Luxury Serif)", value: "Bellefair, 'Cormorant Garamond', serif" },
-                              { label: "Inter (Modern Clean Sans)", value: "Inter, sans-serif" },
-                              { label: "Roboto (Clean Standard)", value: "Roboto, sans-serif" },
-                              { label: "Poppins (Geometric Sans)", value: "Poppins, sans-serif" },
-                              { label: "Playfair Display (Classic Editorial)", value: "Playfair Display, Georgia, serif" },
-                            ]}
-                            value={fontFamily || "Bellefair, 'Cormorant Garamond', serif"}
-                            onChange={setFontFamily}
+                            label="Heading font family"
+                            options={PORTAL_FONT_OPTIONS}
+                            value={settings.colorTypography.headingFontFamily || DEFAULT_HEADING_FONT_OPTION}
+                            onChange={(v) => updateColorTypography("headingFontFamily", v)}
+                            helpText="Used for hero banners, page titles, section headings, and metric values."
+                          />
+                          <Select
+                            label="Content font family"
+                            options={PORTAL_FONT_OPTIONS}
+                            value={settings.colorTypography.contentFontFamily || DEFAULT_CONTENT_FONT_OPTION}
+                            onChange={(v) => updateColorTypography("contentFontFamily", v)}
+                            helpText="Used for body text, navigation items, labels, buttons, and form fields."
                           />
                         </BlockStack>
                       </Card>
@@ -1417,9 +1356,25 @@ export default function Index() {
                     </>
                   )}
 
-                  {/* TAB 3: NAVIGATION STYLE SETTINGS (IMAGE 3) */}
-                  {selectedTab === 3 && (
+                  {/* TAB 2: NAVIGATION SETTINGS (IMAGE 3) */}
+                  {selectedTab === 2 && (
                     <>
+                      <Card>
+                        <BlockStack gap="200">
+                          <InlineStack align="space-between" blockAlign="center">
+                            <Text as="h2" variant="headingMd">
+                              Menu Items
+                            </Text>
+                            <Button onClick={() => setIsNavModalOpen(true)}>
+                              Manage navigations
+                            </Button>
+                          </InlineStack>
+                          <Text as="p" tone="subdued" variant="bodySm">
+                            Add, reorder, edit, or toggle portal navigation links.
+                          </Text>
+                        </BlockStack>
+                      </Card>
+
                       <Card>
                         <BlockStack gap="200">
                           <Text as="h2" variant="headingMd">
@@ -1538,8 +1493,8 @@ export default function Index() {
                     </>
                   )}
 
-                  {/* TAB 4: ADDRESS SETTINGS (IMAGE 4) */}
-                  {selectedTab === 4 && (
+                  {/* TAB 3: ADDRESS SETTINGS (IMAGE 4) */}
+                  {selectedTab === 3 && (
                     <>
                       <Card>
                         <BlockStack gap="200">
@@ -1600,12 +1555,96 @@ export default function Index() {
 
                       <Card>
                         <BlockStack gap="200">
-                          <Text as="h2" variant="headingMd">
-                            Allowed Countries
-                          </Text>
+                          <InlineStack align="space-between" blockAlign="center">
+                            <Text as="h2" variant="headingMd">
+                              Allowed Countries
+                            </Text>
+                            {(settings.address.allowedCountries || []).length > 0 && (
+                              <Button
+                                size="slim"
+                                variant="plain"
+                                tone="critical"
+                                onClick={() => updateAddress("allowedCountries", [])}
+                              >
+                                Clear all
+                              </Button>
+                            )}
+                          </InlineStack>
                           <Text as="p" tone="subdued">
                             Only the selected countries appear in the address form. Leave all unchecked to allow every country.
                           </Text>
+                          {(settings.address.allowedCountries || []).length > 0 ? (
+                            <div
+                              style={{
+                                padding: "10px 12px",
+                                borderRadius: "8px",
+                                backgroundColor: "#EFF6FF",
+                                border: "1px solid #BFDBFE",
+                              }}
+                            >
+                              <div
+                                style={{
+                                  fontSize: "12px",
+                                  fontWeight: 600,
+                                  color: "#1E40AF",
+                                  marginBottom: "6px",
+                                }}
+                              >
+                                Allowed countries ({(settings.address.allowedCountries || []).length}):
+                              </div>
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                                {(settings.address.allowedCountries || []).map((country: string) => (
+                                  <span
+                                    key={country}
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: "5px",
+                                      padding: "2px 8px",
+                                      borderRadius: "999px",
+                                      backgroundColor: "#FFFFFF",
+                                      border: "1px solid #93C5FD",
+                                      fontSize: "12px",
+                                      color: "#1E3A8A",
+                                      fontWeight: 500,
+                                    }}
+                                  >
+                                    <span>{country}</span>
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove ${country}`}
+                                      onClick={() => toggleCountry(country)}
+                                      style={{
+                                        border: "none",
+                                        background: "none",
+                                        padding: 0,
+                                        cursor: "pointer",
+                                        color: "#3B82F6",
+                                        fontSize: "13px",
+                                        lineHeight: 1,
+                                        fontWeight: 700,
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          ) : (
+                            <div
+                              style={{
+                                padding: "8px 12px",
+                                borderRadius: "6px",
+                                backgroundColor: "#F8FAFC",
+                                border: "1px solid #E2E8F0",
+                                fontSize: "12px",
+                                color: "#475569",
+                              }}
+                            >
+                              All countries are currently allowed in the frontend Country dropdown.
+                            </div>
+                          )}
                           <Divider />
                           <TextField
                             label=""
@@ -1647,7 +1686,7 @@ export default function Index() {
                 <LiveStorefrontPreview
                   settings={settings}
                   customCss={customCss}
-                  fontFamily={fontFamily}
+                  fontFamily={settings.colorTypography.headingFontFamily}
                   menuItems={menuItems}
                   config={config}
                   shopDetails={shopDetails}
@@ -1747,7 +1786,7 @@ export default function Index() {
                         flexShrink: 0,
                       }}
                     >
-                      {item.icon}
+                      <FlaticonIcon name={item.icon} size={17} color="#1E293B" />
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -1798,7 +1837,7 @@ export default function Index() {
                   onClick={() =>
                     handleAddPreset({
                       label: "Track Package",
-                      icon: "📦",
+                      icon: "fi-rr-box-open",
                       destination: "https://track.aftership.com",
                       linkType: "EXTERNAL_URL",
                       badgeText: "Live",
@@ -1814,7 +1853,7 @@ export default function Index() {
                   onClick={() =>
                     handleAddPreset({
                       label: "Return & Exchange",
-                      icon: "🔄",
+                      icon: "fi-rr-refresh",
                       destination: "https://returns.yourbrand.com",
                       linkType: "EXTERNAL_URL",
                       badgeText: "Portal",
@@ -1830,7 +1869,7 @@ export default function Index() {
                   onClick={() =>
                     handleAddPreset({
                       label: "Wishlist",
-                      icon: "❤️",
+                      icon: "fi-rr-heart",
                       destination: "/pages/wishlist",
                       linkType: "SHOPIFY_STORE",
                     })
@@ -1843,7 +1882,7 @@ export default function Index() {
                   onClick={() =>
                     handleAddPreset({
                       label: "Customer Support",
-                      icon: "💬",
+                      icon: "fi-rr-comment-alt",
                       destination: "/pages/contact",
                       linkType: "SHOPIFY_STORE",
                       badgeText: "Help",
@@ -1995,12 +2034,50 @@ export default function Index() {
               autoComplete="off"
             />
 
-            <Select
-              label="Menu Icon"
-              options={ICON_OPTIONS}
-              value={modalIcon}
-              onChange={setModalIcon}
-            />
+            <BlockStack gap="200">
+              <Select
+                label="Menu Icon (Flaticon)"
+                options={ICON_OPTIONS}
+                value={normalizeFlaticonIcon(modalIcon, "fi-rr-user")}
+                onChange={setModalIcon}
+              />
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(40px, 1fr))",
+                  gap: "6px",
+                  padding: "8px",
+                  borderRadius: "8px",
+                  border: "1px solid #E2E8F0",
+                  backgroundColor: "#F8FAFC",
+                }}
+              >
+                {ICON_OPTIONS.map((opt) => {
+                  const selected = normalizeFlaticonIcon(modalIcon, "fi-rr-user") === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      title={opt.label}
+                      onClick={() => setModalIcon(opt.value)}
+                      style={{
+                        height: "36px",
+                        borderRadius: "6px",
+                        border: selected ? "2px solid #008060" : "1px solid #E2E8F0",
+                        backgroundColor: selected ? "#ECFDF5" : "#FFFFFF",
+                        color: selected ? "#008060" : "#334155",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <FlaticonIcon name={opt.value} size={16} />
+                    </button>
+                  );
+                })}
+              </div>
+            </BlockStack>
 
             <Select
               label="Link Type"
