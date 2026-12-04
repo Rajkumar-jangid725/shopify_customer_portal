@@ -13,6 +13,7 @@ import {
   InlineStack,
 } from "@shopify/polaris";
 import { TitleBar } from "@shopify/app-bridge-react";
+import { FlaticonIcon } from "../components/FlaticonIcon";
 
 export default function AdditionalPage() {
   return (
@@ -105,7 +106,10 @@ export default function AdditionalPage() {
                         target="_blank"
                         removeUnderline
                       >
-                        Shopify App Proxies Guide ↗
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                          Shopify App Proxies Guide
+                          <FlaticonIcon name="fi-rr-arrow-up-right-from-square" size={12} />
+                        </span>
                       </Link>
                     </List.Item>
                     <List.Item>
@@ -114,7 +118,10 @@ export default function AdditionalPage() {
                         target="_blank"
                         removeUnderline
                       >
-                        Polaris Design System Guidelines ↗
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                          Polaris Design System Guidelines
+                          <FlaticonIcon name="fi-rr-arrow-up-right-from-square" size={12} />
+                        </span>
                       </Link>
                     </List.Item>
                   </List>

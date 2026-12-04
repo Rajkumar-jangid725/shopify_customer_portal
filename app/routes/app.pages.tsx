@@ -106,10 +106,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           const menuCount = await db.menuItem.count({
             where: { configId: config.id },
           });
-          let icon = "📄";
-          if (pageType === "EMBEDDED_FORM") icon = "📝";
-          else if (pageType === "DYNAMIC_WIDGET") icon = "⚡";
-          else if (slug.includes("vip") || slug.includes("reward")) icon = "✨";
+          let icon = "fi-rr-document";
+          if (pageType === "EMBEDDED_FORM") icon = "fi-rr-edit";
+          else if (pageType === "DYNAMIC_WIDGET") icon = "fi-rr-bolt";
+          else if (slug.includes("vip") || slug.includes("reward")) icon = "fi-rr-sparkles";
 
           await db.menuItem.create({
             data: {
@@ -345,7 +345,7 @@ export default function CustomPagesRoute() {
       }}
       secondaryActions={[
         {
-          content: "View Storefront Portal ↗",
+          content: "View Storefront Portal",
           url: `https://${shop}/apps/customerdashboard`,
           target: "_blank",
         },
