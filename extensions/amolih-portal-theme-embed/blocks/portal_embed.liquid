@@ -28,10 +28,10 @@
   {% assign market_prefix = '' %}
 {% endif %}
 
-{% assign proxy_path = block.settings.app_proxy_path | default: '/apps/customerdashboard' %}
+{% assign proxy_path = '/apps/customerdashboard' %}
 {% assign localized_proxy_path = market_prefix | append: proxy_path %}
 {% assign account_login_path = routes.account_login_url | default: '/account/login' %}
-{% assign portal_mode = block.settings.portal_mode | default: 'redirect_to_proxy' %}
+{% assign portal_mode = 'redirect_to_proxy' %}
 
 <script>
   (function() {
@@ -129,29 +129,13 @@
   })();
 </script>
 
-{% if is_account_page and customer and portal_mode == 'embed_account' and block.settings.override_default_account %}
-  <style id="portal-anti-flicker">
-    /* Hide default Shopify theme account elements when embedding directly on /account */
-    .customer,
-    .shopify-section-main-account,
-    .shopify-section-main-addresses,
-    .shopify-section-main-order,
-    .account-page,
-    [data-template*="customers"],
-    main > .customer,
-    #MainContent > .customer {
-      display: none !important;
-    }
-  </style>
-{% endif %}
-
 <div id="customer-portal-root"
      data-shop="{{ shop.permanent_domain }}"
      data-page="{{ template.name | default: 'account' }}"
      data-mode="{{ portal_mode | escape }}"
      data-logged-in="{% if customer %}true{% else %}false{% endif %}"
-     data-override="{% if block.settings.override_default_account %}true{% else %}false{% endif %}"
-     data-app-domain="{{ block.settings.app_domain | escape }}"
+     data-override="true"
+     data-app-domain=""
      data-market-prefix="{{ market_prefix | escape }}"
      data-proxy-path="{{ localized_proxy_path | escape }}"
      style="display: none;">
@@ -160,6 +144,20 @@
 
     <script id="customer-portal-data" type="application/json">
       {
+        "shop": {
+          "name": {{ shop.name | json }},
+          "email": {{ shop.email | default: "" | json }},
+          "phone": {{ shop.phone | default: "" | json }},
+          "address": {
+            "address1": {{ shop.address.address1 | default: "" | json }},
+            "address2": {{ shop.address.address2 | default: "" | json }},
+            "city": {{ shop.address.city | default: "" | json }},
+            "province": {{ shop.address.province | default: "" | json }},
+            "provinceCode": {{ shop.address.province_code | default: "" | json }},
+            "zip": {{ shop.address.zip | default: "" | json }},
+            "country": {{ shop.address.country | default: "" | json }}
+          }
+        },
         "id": {{ customer.id | json }},
         "firstName": {{ customer.first_name | json }},
         "lastName": {{ customer.last_name | json }},
@@ -299,15 +297,17 @@
               "id": {{ order.id | json }},
               "name": {{ order.name | json }},
               "orderNumber": {{ order.order_number | json }},
-              "createdAt": {{ order.created_at | date: "%B %d, %Y" | json }},
+              "createdAt": {{ order.created_at | date: "%B %e, %Y" | json }},
               "createdAtFull": {{ order.created_at | date: "%b %d, %Y at %I:%M %p" | json }},
+              "note": {{ order.note | default: "" | json }},
               "financialStatus": {{ order.financial_status_label | default: order.financial_status | json }},
+              "financialStatusRaw": {{ order.financial_status | default: "" | json }},
               "fulfillmentStatus": {{ order.fulfillment_status_label | default: order.fulfillment_status | default: "Processing" | json }},
               "fulfillmentStatusRaw": {{ order.fulfillment_status | default: "" | json }},
               "cancelled": {% if order.cancelled %}true{% else %}false{% endif %},
               "cancelledAt": {{ order.cancelled_at | date: "%B %d, %Y" | default: "" | json }},
               "cancelReason": {{ order.cancel_reason_label | default: "" | json }},
-              "paymentMethod": {{ order.transactions.first.gateway_display_name | default: "Online Payment" | json }},
+              "paymentMethod": {{ order.transactions.first.gateway_display_name | default: "" | json }},
               "currency": {{ order_curr | json }},
               "currencySymbol": {{ curr_symbol | json }},
               "totalPrice": {{ curr_symbol | append: order_total | json }},
@@ -315,12 +315,39 @@
               "discounts": {{ curr_symbol | append: calc_discounts | json }},
               "shippingPrice": {{ curr_symbol | append: calc_shipping | json }},
               "taxPrice": {{ curr_symbol | append: calc_tax | json }},
+              "discountApplications": [
+                {% for da in order.cart_level_discount_applications %}
+                  {
+                    "title": {{ da.title | json }},
+                    "amount": {{ da.total_allocated_amount | money | json }}
+                  }{% unless forloop.last %},{% endunless %}
+                {% endfor %}
+              ],
+              "shippingMethods": [
+                {% for sm in order.shipping_methods %}
+                  {
+                    "title": {{ sm.title | json }},
+                    "price": {{ sm.price | money | json }}
+                  }{% unless forloop.last %},{% endunless %}
+                {% endfor %}
+              ],
+              "taxLines": [
+                {% for tl in order.tax_lines %}
+                  {
+                    "title": {{ tl.title | json }},
+                    "ratePercentage": {{ tl.rate_percentage | default: 0 | json }},
+                    "price": {{ tl.price | money | json }}
+                  }{% unless forloop.last %},{% endunless %}
+                {% endfor %}
+              ],
               "statusUrl": {{ order.status_url | default: order.order_status_url | json }},
               "shippingMethod": {{ order.shipping_methods.first.title | default: "Standard Delivery" | json }},
               "trackingCompany": {{ emb_tr_company | json }},
               "trackingNumber": {{ emb_tr_number | json }},
               "trackingUrl": {{ emb_tr_url | json }},
               "shippedAt": {{ emb_tr_shipped | default: "" | json }},
+              "hasShippingAddress": {% if order.shipping_address %}true{% else %}false{% endif %},
+              "hasBillingAddress": {% if order.billing_address %}true{% else %}false{% endif %},
               "shippingAddress": {
                 "name": {{ order.shipping_address.name | default: customer.name | json }},
                 "company": {{ order.shipping_address.company | default: "" | json }},
@@ -328,6 +355,7 @@
                 "address2": {{ order.shipping_address.address2 | default: "" | json }},
                 "city": {{ order.shipping_address.city | default: "" | json }},
                 "province": {{ order.shipping_address.province | default: "" | json }},
+                "provinceCode": {{ order.shipping_address.province_code | default: "" | json }},
                 "zip": {{ order.shipping_address.zip | default: "" | json }},
                 "country": {{ order.shipping_address.country | default: "" | json }},
                 "phone": {{ order.shipping_address.phone | default: "" | json }}
@@ -339,6 +367,7 @@
                 "address2": {{ order.billing_address.address2 | default: "" | json }},
                 "city": {{ order.billing_address.city | default: "" | json }},
                 "province": {{ order.billing_address.province | default: "" | json }},
+                "provinceCode": {{ order.billing_address.province_code | default: "" | json }},
                 "zip": {{ order.billing_address.zip | default: "" | json }},
                 "country": {{ order.billing_address.country | default: "" | json }},
                 "phone": {{ order.billing_address.phone | default: "" | json }}
@@ -357,6 +386,13 @@
                   {% else %}
                     {% assign item_price = item.price | money_without_currency %}
                   {% endif %}
+                  {% if item.original_line_price_set.presentment_money.amount != blank %}
+                    {% assign item_orig_sub = item.original_line_price_set.presentment_money.amount %}
+                  {% elsif item.original_line_price != blank %}
+                    {% assign item_orig_sub = item.original_line_price | money_without_currency %}
+                  {% else %}
+                    {% assign item_orig_sub = "" %}
+                  {% endif %}
                   {% if item.final_line_price_set.presentment_money.amount != blank %}
                     {% assign item_sub = item.final_line_price_set.presentment_money.amount %}
                   {% elsif item.original_line_price_set.presentment_money.amount != blank %}
@@ -373,7 +409,16 @@
                     "quantity": {{ item.quantity }},
                     "image": {% if item.image %}{{ item.image | image_url: width: 120 | json }}{% else %}""{% endif %},
                     "unitPrice": {{ curr_symbol | append: item_price | json }},
-                    "lineTotal": {{ curr_symbol | append: item_sub | json }}
+                    "originalLineTotal": {% if item_orig_sub != blank %}{{ curr_symbol | append: item_orig_sub | json }}{% else %}""{% endif %},
+                    "lineTotal": {{ curr_symbol | append: item_sub | json }},
+                    "discounts": [
+                      {% for lida in item.line_level_discount_allocations %}
+                        {
+                          "title": {{ lida.discount_application.title | json }},
+                          "amount": {{ lida.amount | money | json }}
+                        }{% unless forloop.last %},{% endunless %}
+                      {% endfor %}
+                    ]
                   }{% unless forloop.last %},{% endunless %}
                 {% endfor %}
               ]
@@ -394,48 +439,12 @@
   "javascript": "portal-embed.js",
   "settings": [
     {
-      "type": "select",
-      "id": "portal_mode",
-      "label": "Portal Display Method",
-      "options": [
-        {
-          "value": "redirect_to_proxy",
-          "label": "Redirect to App Proxy"
-        },
-        {
-          "value": "embed_account",
-          "label": "Embed directly on /account"
-        }
-      ],
-      "default": "redirect_to_proxy",
-      "info": "Route customers to App Proxy or embed in-place on /account."
+      "type": "paragraph",
+      "content": "Redirect URL: /apps/customerdashboard"
     },
     {
-      "type": "text",
-      "id": "app_proxy_path",
-      "label": "App Proxy URL Path",
-      "default": "/apps/customerdashboard",
-      "info": "The URL subpath configured in shopify.app.toml"
-    },
-    {
-      "type": "checkbox",
-      "id": "override_default_account",
-      "label": "Override Account View",
-      "default": true,
-      "info": "Hides theme account elements when embed mode is active."
-    },
-    {
-      "type": "checkbox",
-      "id": "inherit_theme_colors",
-      "label": "Inherit Store Theme Colors",
-      "default": false,
-      "info": "Disabled by default so colors configured in the Customer Portal Builder always apply."
-    },
-    {
-      "type": "text",
-      "id": "app_domain",
-      "label": "App Server URL",
-      "info": "Optional custom production backend URL."
+      "type": "paragraph",
+      "content": "When enabled, customers visiting /account are automatically redirected to /apps/customerdashboard. Configure all portal settings inside the Customer Portal Builder app."
     }
   ]
 }

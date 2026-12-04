@@ -7,38 +7,38 @@
 /* Fonts are loaded asynchronously via portal-embed.js to avoid render-blocking @import */
 
 #portal-portal-wrapper {
-  --portal-primary: #426E6D;
-  --portal-primary-dark: #335756;
-  --portal-primary-light: rgba(66, 110, 109, 0.08);
-  --portal-btn-bg: #426E6D;
+  --portal-primary: #1E4D4B;
+  --portal-primary-dark: #163B39;
+  --portal-primary-light: rgba(30, 77, 75, 0.08);
+  --portal-btn-bg: #1E4D4B;
   --portal-btn-text: #FFFFFF;
-  --portal-btn-hover: #335756;
+  --portal-btn-hover: #163B39;
   --portal-secondary-bg: #FFFFFF;
-  --portal-secondary-text: #1A1A1A;
-  --portal-container-bg: #F8FAFC;
-  --portal-foreground: #FAF7F2;
-  --portal-foreground-text: #1A1A1A;
-  --portal-gold: #426E6D;
-  --portal-gold-dark: #78716C;
-  --portal-gold-light: #FAF7F2;
-  --portal-gold-border: #E8E3DD;
-  --portal-sidebar-bg: #FDF8F3;
-  --portal-nav-header-bg: #FDF8F3;
-  --portal-nav-border: #E5E5E5;
-  --portal-nav-customer-name: #1A1A1A;
-  --portal-nav-item-text: #1A1A1A;
-  --portal-nav-active-bg: #426E6D;
+  --portal-secondary-text: #1E4D4B;
+  --portal-container-bg: #F4F5F7;
+  --portal-foreground: #FBF9F6;
+  --portal-foreground-text: #111827;
+  --portal-gold: #1E4D4B;
+  --portal-gold-dark: #64748B;
+  --portal-gold-light: #FBF9F6;
+  --portal-gold-border: #E2E8F0;
+  --portal-sidebar-bg: #FFFFFF;
+  --portal-nav-header-bg: #FBF9F6;
+  --portal-nav-border: #E2E8F0;
+  --portal-nav-customer-name: #0F172A;
+  --portal-nav-item-text: #1E293B;
+  --portal-nav-active-bg: #1E4D4B;
   --portal-nav-active-text: #FFFFFF;
-  --portal-nav-hover-bg: #EDE6DC;
-  --portal-nav-hover-text: #1A1A1A;
-  --portal-text: #4C4D4D;
+  --portal-nav-hover-bg: #F1F5F9;
+  --portal-nav-hover-text: #1E4D4B;
+  --portal-text: #334155;
   --portal-heading: #0F172A;
-  --portal-label: #78716C;
+  --portal-label: #64748B;
   --portal-input-bg: #FFFFFF;
   --portal-input-height: 46px;
   --portal-muted: #64748B;
-  --portal-border: #E8E3DD;
-  --portal-border-light: #E8E3DD;
+  --portal-border: #E2E8F0;
+  --portal-border-light: #E2E8F0;
   --portal-card-bg: #FFFFFF;
   --portal-font-luxury: 'Bellefair', 'Cormorant Garamond', Garamond, Georgia, serif;
   --portal-font-editorial: 'Cormorant Garamond', 'Bellefair', Garamond, Georgia, serif;
@@ -101,6 +101,38 @@
   position: relative;
   overflow: hidden;
   box-shadow: var(--portal-shadow);
+}
+
+#portal-portal-wrapper .portal-hero-watermark {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 4px;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  line-height: 0.95;
+}
+
+#portal-portal-wrapper .portal-hero-watermark-text {
+  display: inline-block;
+  font-family: var(--portal-heading-font);
+  font-size: clamp(20px, 6vw, 72px);
+  font-weight: 700;
+  color: var(--portal-foreground-text);
+  opacity: 0.05;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  line-height: 0.95;
+}
+
+#portal-portal-wrapper .portal-hero-title,
+#portal-portal-wrapper .portal-avatar-circle {
+  position: relative;
+  z-index: 1;
 }
 
 #portal-portal-wrapper .portal-hero-tag {
@@ -235,8 +267,27 @@
   gap: 12px;
 }
 
+#portal-portal-wrapper i.fi {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  vertical-align: middle;
+  font-style: normal;
+  font-weight: 400;
+}
+
+#portal-portal-wrapper i.fi::before {
+  display: block;
+  line-height: 1 !important;
+}
+
 #portal-portal-wrapper .portal-nav-icon {
-  font-size: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  font-size: 16px;
   line-height: 1;
 }
 
@@ -306,7 +357,6 @@
   border: 1px solid var(--portal-border);
   border-radius: var(--portal-radius-lg);
   padding: 32px;
-  min-height: 520px;
   box-shadow: var(--portal-shadow);
 }
 
@@ -745,7 +795,6 @@
   #portal-portal-wrapper .portal-main-content {
     padding: 20px 16px;
     border-radius: var(--portal-radius);
-    min-height: auto;
   }
 
   #portal-portal-wrapper .portal-hero-banner {
@@ -815,7 +864,265 @@
   }
 }
 
-/* Print Invoice Styles (Official Standard) */
+/* Exact Shopify Default Invoice Template Styles */
+#portal-portal-wrapper .portal-invoice-paper {
+  background: #FFFFFF;
+  border: 1px solid #E1E3E5;
+  border-radius: 4px;
+  padding: 40px 44px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+  color: #222222;
+  position: relative;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+  font-size: 14px;
+  line-height: 1.5;
+  max-width: 820px;
+  margin: 0 auto;
+}
+
+#portal-portal-wrapper .portal-invoice-paper,
+#portal-portal-wrapper .portal-invoice-paper * {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+  box-sizing: border-box;
+}
+
+#portal-portal-wrapper .shopify-inv-columns {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+#portal-portal-wrapper .shopify-inv-title {
+  font-size: 28px !important;
+  font-weight: 700 !important;
+  color: #111111 !important;
+  margin: 0 !important;
+  line-height: 1.2 !important;
+  letter-spacing: -0.01em !important;
+}
+
+#portal-portal-wrapper .shopify-inv-order-meta {
+  text-align: right;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #222222;
+}
+
+#portal-portal-wrapper .shopify-inv-order-meta strong {
+  font-weight: 600;
+  color: #111111;
+}
+
+#portal-portal-wrapper .shopify-inv-addresses {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 24px;
+}
+
+#portal-portal-wrapper .shopify-inv-address {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #222222;
+  word-break: break-word;
+}
+
+#portal-portal-wrapper .shopify-inv-address strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #111111;
+  margin-bottom: 4px;
+}
+
+#portal-portal-wrapper .shopify-inv-hr {
+  border: 0;
+  border-top: 1px solid #E5E5E5;
+  margin: 24px 0;
+  height: 0;
+  background: transparent;
+}
+
+#portal-portal-wrapper .shopify-inv-section-title {
+  font-size: 16px !important;
+  font-weight: 600 !important;
+  color: #111111 !important;
+  margin: 0 0 12px 0 !important;
+  line-height: 1.3 !important;
+  letter-spacing: 0 !important;
+}
+
+#portal-portal-wrapper .shopify-inv-table-wrap {
+  overflow-x: auto;
+  margin: 0 0 24px 0;
+}
+
+#portal-portal-wrapper table.shopify-inv-table.table-tabular {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  margin: 0;
+  text-align: left;
+}
+
+#portal-portal-wrapper table.shopify-inv-table.table-tabular th {
+  background: transparent;
+  border-top: none;
+  border-bottom: 1.5px solid #222222;
+  padding: 8px 10px 10px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #111111;
+  text-transform: none;
+  letter-spacing: 0;
+  vertical-align: bottom;
+}
+
+#portal-portal-wrapper table.shopify-inv-table.table-tabular th:last-child,
+#portal-portal-wrapper table.shopify-inv-table.table-tabular td:last-child {
+  padding-right: 0;
+  text-align: right;
+}
+
+#portal-portal-wrapper table.shopify-inv-table.table-tabular td {
+  padding: 12px 10px 12px 0;
+  border-bottom: 1px solid #E5E5E5;
+  font-size: 14px;
+  color: #222222;
+  vertical-align: top;
+}
+
+#portal-portal-wrapper .shopify-inv-item-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: #111111;
+  line-height: 1.4;
+}
+
+#portal-portal-wrapper .shopify-inv-subdued {
+  color: #666666;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+#portal-portal-wrapper .shopify-inv-summary-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 28px;
+  margin-top: 8px;
+}
+
+#portal-portal-wrapper .shopify-inv-notes-col {
+  flex: 1 1 46%;
+  min-width: 200px;
+  font-size: 13.5px;
+  color: #222222;
+  line-height: 1.55;
+}
+
+#portal-portal-wrapper .shopify-inv-totals-col {
+  flex: 1 1 48%;
+  max-width: 340px;
+  margin-left: auto;
+}
+
+#portal-portal-wrapper .shopify-inv-sub-title {
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  color: #111111 !important;
+  margin: 0 0 6px 0 !important;
+  line-height: 1.3 !important;
+}
+
+#portal-portal-wrapper .shopify-inv-note-text {
+  margin: 0 0 14px 0;
+  font-size: 13.5px;
+  color: #333333;
+  line-height: 1.5;
+}
+
+#portal-portal-wrapper table.shopify-inv-totals-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+}
+
+#portal-portal-wrapper table.shopify-inv-totals-table td {
+  padding: 4px 0;
+  font-size: 13.5px;
+  color: #222222;
+  vertical-align: top;
+  border: none;
+}
+
+#portal-portal-wrapper table.shopify-inv-totals-table td:first-child {
+  text-align: left;
+  padding-right: 16px;
+  color: #444444;
+}
+
+#portal-portal-wrapper table.shopify-inv-totals-table td:last-child {
+  text-align: right;
+  white-space: nowrap;
+  color: #111111;
+}
+
+#portal-portal-wrapper table.shopify-inv-totals-table tr.shopify-inv-total-line td {
+  border-top: 1.5px solid #222222;
+  padding-top: 10px;
+  padding-bottom: 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #111111;
+}
+
+#portal-portal-wrapper table.shopify-inv-totals-table tr.shopify-inv-paid-line td {
+  padding-top: 4px;
+  font-size: 13.5px;
+  color: #444444;
+}
+
+#portal-portal-wrapper .shopify-inv-footer {
+  border-top: 1px solid #E5E5E5;
+  margin-top: 32px;
+  padding-top: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: #666666;
+  line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  #portal-portal-wrapper .portal-invoice-paper {
+    padding: 24px 18px;
+  }
+
+  #portal-portal-wrapper .shopify-inv-addresses {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  #portal-portal-wrapper .shopify-inv-order-meta {
+    text-align: left;
+  }
+
+  #portal-portal-wrapper .shopify-inv-summary-row {
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  #portal-portal-wrapper .shopify-inv-totals-col {
+    width: 100%;
+    max-width: 100%;
+    margin-left: 0;
+  }
+}
+
+/* Print Invoice Styles (Shopify Default Standard) */
 @media print {
   body {
     background: #FFFFFF !important;
@@ -863,12 +1170,27 @@
     padding: 0 !important;
   }
 
+  #portal-portal-wrapper .portal-invoice-paper,
   .portal-invoice-paper {
-    border: 1px solid #D5C7B2 !important;
+    border: none !important;
     box-shadow: none !important;
-    border-radius: 6px !important;
-    padding: 16px 20px !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
     width: 100% !important;
+    max-width: 100% !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+
+  #portal-portal-wrapper .shopify-inv-addresses {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 16px !important;
+    margin-top: 18px !important;
+  }
+
+  #portal-portal-wrapper .shopify-inv-summary-row {
+    flex-direction: row !important;
     page-break-inside: avoid;
     break-inside: avoid;
   }
