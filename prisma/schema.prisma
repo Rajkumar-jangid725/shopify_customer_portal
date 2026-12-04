@@ -41,12 +41,12 @@ model PortalConfig {
   id                    String        @id @default(uuid())
   shop                  String        @unique
   portalTitle           String        @default("Customer Account Portal")
-  primaryColor          String        @default("#008060") // Dynamic brand primary
-  secondaryColor        String        @default("#F1F5F9") // Secondary button & highlight
-  sidebarBgColor        String        @default("#FBF8F5") // Warm cream / sidebar bg
+  primaryColor          String        @default("#1E4D4B") // Dynamic brand primary
+  secondaryColor        String        @default("#FFFFFF") // Secondary button & highlight
+  sidebarBgColor        String        @default("#FFFFFF") // Sidebar surface bg
   cardBgColor           String        @default("#FFFFFF") // Card surface background
   borderColor           String        @default("#E2E8F0") // Card & divider borders
-  textColor             String        @default("#1A1A1A") // Body text
+  textColor             String        @default("#334155") // Body text
   headingColor          String        @default("#0F172A") // Section & metric headings
   fontFamily            String        @default("inherit") // Storefront Theme Typography
   borderRadius          String        @default("8px")     // Modern border radius token
@@ -75,7 +75,7 @@ model MenuItem {
   pageId        String?
   page          CustomPage?   @relation(fields: [pageId], references: [id], onDelete: SetNull)
   label         String
-  icon          String        @default("👤")
+  icon          String        @default("fi-rr-user")
   destination   String        // e.g. "details", "orders", "vip-rewards", "addresses", custom page slug, or URL
   linkType      String        @default("INTERNAL_PAGE") // INTERNAL_PAGE, SHOPIFY_STORE, EXTERNAL_URL, SUPPORT_ACTION
   badgeText     String?

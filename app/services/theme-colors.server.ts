@@ -1,6 +1,7 @@
 import {
   buildCompleteThemePalette,
   normalizeHexColor,
+  sanitizeDetectedThemePalette,
   type DetectedThemePalette,
 } from "../utils/portal-theme";
 
@@ -59,38 +60,47 @@ async function fetchStorefrontThemePalette(shop: string): Promise<DetectedThemeP
     if (!styleBlocks || styleBlocks.length === 0) return null;
 
     const combinedStyles = styleBlocks.join("\n");
-    const background = extractCssVar(combinedStyles, [
+    // Prioritize primary base scheme (:root / .color-scheme-1 / scheme-1) so dark footer/accent schemes do not pollute foreground/surface colors
+    const primarySchemeMatches = combinedStyles.match(
+      /(?:^|[},\s])(?::root|body|\.color-scheme-1|\[data-color-scheme=["']?scheme-1["']?\])\s*\{[^}]*\}/gi,
+    );
+    const primarySchemeCss = primarySchemeMatches ? primarySchemeMatches.join("\n") : combinedStyles;
+
+    const extractPrimaryVar = (names: string[]) =>
+      extractCssVar(primarySchemeCss, names) || extractCssVar(combinedStyles, names);
+
+    const background = extractPrimaryVar([
       "--color-background",
       "--color-base-background-1",
       "--color-bg",
       "--background",
     ]);
-    const surfaceBg = extractCssVar(combinedStyles, [
+    const surfaceBg = extractPrimaryVar([
       "--color-base-background-2",
       "--color-background-secondary",
     ]);
-    const text = extractCssVar(combinedStyles, [
+    const text = extractPrimaryVar([
       "--color-foreground",
       "--color-base-text",
       "--color-text",
       "--text-color",
     ]);
-    const primary = extractCssVar(combinedStyles, [
+    const primary = extractPrimaryVar([
       "--color-button",
       "--color-base-accent-1",
       "--color-primary",
       "--color-accent",
     ]);
-    const primaryText = extractCssVar(combinedStyles, [
+    const primaryText = extractPrimaryVar([
       "--color-button-text",
       "--color-base-solid-button-labels",
       "--color-primary-text",
     ]);
-    const secondary = extractCssVar(combinedStyles, [
+    const secondary = extractPrimaryVar([
       "--color-secondary-button",
       "--color-base-accent-2",
     ]);
-    const secondaryText = extractCssVar(combinedStyles, [
+    const secondaryText = extractPrimaryVar([
       "--color-secondary-button-text",
       "--color-base-outline-button-labels",
     ]);
@@ -133,9 +143,9 @@ export function buildPaletteFromShopBrand(brandColors: any): DetectedThemePalett
 
   return buildCompleteThemePalette({
     source: "shop_brand",
-    background: "#FFFFFF",
-    text: "#121212",
-    primary: primary || secondary || "#121212",
+    background: "#F4F5F7",
+    text: "#111827",
+    primary: primary || secondary || "#1E4D4B",
     primaryText,
     secondary,
     secondaryText,
@@ -155,7 +165,7 @@ export async function detectShopThemePalette(
     brandColors?: any;
   },
 ): Promise<DetectedThemePalette | null> {
-  const existing = options?.existingDetectedPalette;
+  const existing = sanitizeDetectedThemePalette(options?.existingDetectedPalette);
   if (
     existing &&
     existing.source === "live_storefront" &&

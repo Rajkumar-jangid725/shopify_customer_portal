@@ -1,5 +1,9 @@
 import prisma from "../db.server";
 import {
+  DEFAULT_FLATICON_LINK_ICON,
+  normalizeFlaticonIcon,
+} from "../utils/flaticon";
+import {
   getCachedPortalConfig,
   setCachedPortalConfig,
   getCachedCustomPages,
@@ -50,7 +54,7 @@ export interface PortalConfigData {
 export const DEFAULT_MENU_ITEMS: Omit<MenuItemData, "id">[] = [
   {
     label: "My Details",
-    icon: "👤",
+    icon: "fi-rr-user",
     destination: "details",
     linkType: "INTERNAL_PAGE",
     badgeText: null,
@@ -63,7 +67,7 @@ export const DEFAULT_MENU_ITEMS: Omit<MenuItemData, "id">[] = [
   },
   {
     label: "Orders History",
-    icon: "🛒",
+    icon: "fi-rr-shopping-cart",
     destination: "orders",
     linkType: "INTERNAL_PAGE",
     badgeText: null,
@@ -76,7 +80,7 @@ export const DEFAULT_MENU_ITEMS: Omit<MenuItemData, "id">[] = [
   },
   {
     label: "VIP Rewards",
-    icon: "🏅",
+    icon: "fi-rr-badge",
     destination: "vip-rewards",
     linkType: "INTERNAL_PAGE",
     badgeText: "Perks",
@@ -89,7 +93,7 @@ export const DEFAULT_MENU_ITEMS: Omit<MenuItemData, "id">[] = [
   },
   {
     label: "Saved Addresses",
-    icon: "📍",
+    icon: "fi-rr-marker",
     destination: "addresses",
     linkType: "INTERNAL_PAGE",
     badgeText: null,
@@ -102,7 +106,7 @@ export const DEFAULT_MENU_ITEMS: Omit<MenuItemData, "id">[] = [
   },
   {
     label: "Customer Support",
-    icon: "💬",
+    icon: "fi-rr-comment-alt",
     destination: "/pages/contact",
     linkType: "SHOPIFY_STORE",
     badgeText: "Help",
@@ -137,12 +141,12 @@ export async function getPortalConfig(shop: string, options?: { bypassCache?: bo
         data: {
           shop,
           portalTitle: "Customer Account Portal",
-          primaryColor: "#008060",
-          secondaryColor: "#F1F5F9",
-          sidebarBgColor: "#F8FAFC",
+          primaryColor: "#1E4D4B",
+          secondaryColor: "#FFFFFF",
+          sidebarBgColor: "#FFFFFF",
           cardBgColor: "#FFFFFF",
           borderColor: "#E2E8F0",
-          textColor: "#1A1A1A",
+          textColor: "#334155",
           headingColor: "#0F172A",
           fontFamily: "Bellefair, 'Cormorant Garamond', serif",
           borderRadius: "8px",
@@ -167,8 +171,16 @@ export async function getPortalConfig(shop: string, options?: { bypassCache?: bo
       });
     }
 
-    setCachedPortalConfig(shop, config);
-    return config;
+    const normalizedConfig = {
+      ...config,
+      menuItems: (config.menuItems || []).map((item) => ({
+        ...item,
+        icon: normalizeFlaticonIcon(item.icon, DEFAULT_FLATICON_LINK_ICON),
+      })),
+    };
+
+    setCachedPortalConfig(shop, normalizedConfig);
+    return normalizedConfig;
   } catch (error) {
     console.error("Error retrieving portal config:", error);
     // Safe in-memory fallback
@@ -176,12 +188,12 @@ export async function getPortalConfig(shop: string, options?: { bypassCache?: bo
       id: "fallback-id",
       shop,
       portalTitle: "Customer Account Portal",
-      primaryColor: "#008060",
-      secondaryColor: "#F1F5F9",
-      sidebarBgColor: "#F8FAFC",
+      primaryColor: "#1E4D4B",
+      secondaryColor: "#FFFFFF",
+      sidebarBgColor: "#FFFFFF",
       cardBgColor: "#FFFFFF",
       borderColor: "#E2E8F0",
-      textColor: "#1A1A1A",
+      textColor: "#334155",
       headingColor: "#0F172A",
       fontFamily: "Bellefair, 'Cormorant Garamond', serif",
       borderRadius: "8px",
@@ -236,12 +248,12 @@ export async function savePortalConfig(
       create: {
         shop,
         portalTitle: branding.portalTitle || "Customer Account Portal",
-        primaryColor: branding.primaryColor || "#008060",
-        secondaryColor: branding.secondaryColor || "#F1F5F9",
-        sidebarBgColor: branding.sidebarBgColor || "#F8FAFC",
+        primaryColor: branding.primaryColor || "#1E4D4B",
+        secondaryColor: branding.secondaryColor || "#FFFFFF",
+        sidebarBgColor: branding.sidebarBgColor || "#FFFFFF",
         cardBgColor: branding.cardBgColor || "#FFFFFF",
         borderColor: branding.borderColor || "#E2E8F0",
-        textColor: branding.textColor || "#1A1A1A",
+        textColor: branding.textColor || "#334155",
         headingColor: branding.headingColor || "#0F172A",
         fontFamily: branding.fontFamily || "inherit",
         borderRadius: branding.borderRadius || "8px",
@@ -270,7 +282,7 @@ export async function savePortalConfig(
           configId: updatedConfig.id,
           pageId: item.pageId || null,
           label: item.label,
-          icon: item.icon || "🔗",
+          icon: normalizeFlaticonIcon(item.icon, DEFAULT_FLATICON_LINK_ICON),
           destination: item.destination,
           linkType: item.linkType || "INTERNAL_PAGE",
           badgeText: item.badgeText || null,
@@ -293,12 +305,22 @@ export async function savePortalConfig(
       },
     });
 
+    const normalizedFresh = freshConfig
+      ? {
+          ...freshConfig,
+          menuItems: (freshConfig.menuItems || []).map((item) => ({
+            ...item,
+            icon: normalizeFlaticonIcon(item.icon, DEFAULT_FLATICON_LINK_ICON),
+          })),
+        }
+      : freshConfig;
+
     invalidateShopPortalCache(shop);
-    if (freshConfig) {
-      setCachedPortalConfig(shop, freshConfig);
+    if (normalizedFresh) {
+      setCachedPortalConfig(shop, normalizedFresh);
     }
 
-    return freshConfig;
+    return normalizedFresh;
   } catch (error) {
     console.error("Error saving portal config:", error);
     throw error;
